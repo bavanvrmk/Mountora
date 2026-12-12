@@ -158,6 +158,12 @@ final class InstallerWindow: NSObject, NSApplicationDelegate {
 
     private func changeInstallation(_ change: () throws -> String) {
         do {
+            #if MOUNTORA_INSTALL_INTERLOCK
+            let connectionLease: FileHandle
+            do { connectionLease = try FinderUSBLease.retain() }
+            catch { throw InstallerError.finderSessionActive }
+            defer { try? connectionLease.close() }
+            #endif
             try refresh(message: change())
         } catch {
             present(error)

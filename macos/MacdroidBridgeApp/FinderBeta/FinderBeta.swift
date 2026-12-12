@@ -403,6 +403,12 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var retryAvailable = false
     private var sleeping = false
     private var quitPending = false
+    #if MOUNTORA_UPDATER
+    private var checkingUpdates = false
+    private var updateHandoff = false
+    private var unsettledUpdateSession = false
+    private var checkUpdatesItem: NSMenuItem?
+    #endif
     private var openItem: NSMenuItem!
     private var ejectItem: NSMenuItem!
     private var recoveryItem: NSMenuItem!
@@ -477,6 +483,11 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         appearance.submenu = options
         menu.addItem(appearance)
+        #if MOUNTORA_UPDATER
+        if guardedEndpoint == nil {
+            checkUpdatesItem = add("Check for Updates…", #selector(checkForUpdates), to: menu)
+        }
+        #endif
         _ = add("About and Legal Information", #selector(showLegal), to: menu)
         #if PERSONAL_USE
         safetyItem = add("Review Write Safety", #selector(reviewWriteSafety), to: menu)
@@ -564,6 +575,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateStatus(_ value: FinderBetaStatus) {
+        #if MOUNTORA_UPDATER
+        if value.state == .uncertainWrite { unsettledUpdateSession = true }
+        #endif
         sessionStatus = value
         sessionFailed = value.state != .ready
         if sessionFailed && guardedEndpoint == nil { retryAvailable = true }
@@ -625,7 +639,11 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshActions() {
-        let canStart = guardedEndpoint == nil && !busy && volume == nil && !sleeping
+        var canStart = guardedEndpoint == nil && !busy && volume == nil && !sleeping
+        #if MOUNTORA_UPDATER
+        canStart = canStart && !updateHandoff
+        checkUpdatesItem?.isEnabled = !checkingUpdates && !quitPending
+        #endif
         #if PERSONAL_USE
         if volume == nil || (guardedEndpoint == nil && attachment.interface != mountedInterface) {
             updateStorage(nil)
@@ -703,6 +721,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func start() { startConnection(automatic: false) }
 
     private func startConnection(automatic: Bool) {
+        #if MOUNTORA_UPDATER
+        guard !updateHandoff else { return }
+        #endif
         guard guardedEndpoint == nil && !busy && !sleeping && volume == nil && !quitPending else { return }
         #if PERSONAL_USE
         guard safetyReviewed, let selected = attachment.admit(automatic: automatic) else { return }
@@ -1170,6 +1191,10 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.mountedInterface = nil
                     #endif
                     self.busy = false
+                    #if MOUNTORA_UPDATER
+                    if !workerClosed { self.unsettledUpdateSession = true }
+                    if workerClosed && self.sessionStatus.state == .ready { self.unsettledUpdateSession = false }
+                    #endif
                     if Self.personal && self.sessionFailed {
                         self.status.title = self.sessionStatus.title
                     } else if Self.personal && !workerClosed {
@@ -1215,6 +1240,114 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateLater
     }
 
+    #if MOUNTORA_UPDATER
+    private func updateIsSafe() -> Bool {
+        // GET progress is cumulative, so it cannot prove that a mounted
+        // Finder session is idle. Require a normal eject and no attachment.
+        !busy && !sleeping && !quitPending && volume == nil && process == nil &&
+            !unsettledUpdateSession && sessionStatus.state != .uncertainWrite &&
+            PersonalAttachmentRegistry.observe(previousKey: attachment.key) == .absent
+    }
+
+    fileprivate static func updateAlert(_ presentation: MountoraUpdatePresentation) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = presentation.title
+        alert.informativeText = presentation.message
+        for label in presentation.buttons { alert.addButton(withTitle: label) }
+        return alert
+    }
+
+    private func updateDialog(_ title: String, message: String, primary: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: primary)
+        alert.addButton(withTitle: "Later")
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func manualUpdate(_ message: String) {
+        if updateDialog("Check for Updates", message: message, primary: "Open Official Releases") {
+            NSWorkspace.shared.open(MountoraUpdater.releases)
+        }
+    }
+
+    @objc private func checkForUpdates() {
+        guard !checkingUpdates, let resources = Bundle.main.resourceURL,
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let installed = MountoraVersion(version, build: build) else { return }
+        let key = (try? Data(contentsOf: resources.appendingPathComponent("MountoraUpdatePublicKey"))) ?? Data()
+        let updater = MountoraUpdater(publicKey: key,
+            includeBetas: Bundle.main.object(forInfoDictionaryKey: "MountoraUpdateChannel") as? String == "beta")
+        checkingUpdates = true
+        refreshActions()
+        Task { @MainActor in
+            var staged: URL?
+            defer {
+                if let staged { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+                updateHandoff = false
+                checkingUpdates = false
+                refreshActions()
+            }
+            do {
+                let result = try await updater.check(installed: installed)
+                let alert = Self.updateAlert(MountoraUpdatePresentation(result))
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                let choice = alert.runModal()
+                switch result {
+                case .current:
+                    break
+                case .manual:
+                    if choice == .alertFirstButtonReturn { NSWorkspace.shared.open(MountoraUpdater.releases) }
+                case .verified(let offer):
+                    guard choice == .alertFirstButtonReturn else { return }
+                    guard updateIsSafe() else {
+                        notice("Finish or cancel copies, eject and unplug Android. Resolve any uncertain write before upgrading.")
+                        return
+                    }
+                    updateHandoff = true
+                    refreshActions()
+                    let installer = try await updater.download(offer, resources: resources)
+                    staged = installer
+                    guard updateDialog("Open the verified installer?",
+                        message: "Mountora will quit when the installer opens. Choose Upgrade Candidate, then Open Menu Bar Beta. macOS may ask you to approve the installer or app.",
+                        primary: "Open Installer") else { return }
+                    try await updater.checkStillPublished(offer)
+                    guard updateIsSafe() else {
+                        notice("Android reconnected or a Finder session is still active. The installer was not opened.")
+                        return
+                    }
+                    try await openUpdateInstaller(installer)
+                    staged = nil  // LaunchServices and the installer still need this directory.
+                    NSApplication.shared.terminate(nil)
+                }
+            } catch {
+                manualUpdate((error as? MountoraUpdateError)?.localizedDescription ??
+                    "The update check or download could not be completed. Your current installation is intact.")
+            }
+        }
+    }
+
+    private func openUpdateInstaller(_ installer: URL) async throws {
+        guard let identity = MountoraUpdater.codeIdentity(installer) else { throw MountoraUpdateError.installer }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.environment = ["MOUNTORA_UPDATE_HANDOFF": "1"]
+            configuration.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: installer, configuration: configuration) { app, error in
+                if let error { continuation.resume(throwing: error) }
+                // Gatekeeper may launch a quarantined app from a translocated
+                // path. Require the same verified code identity in either case.
+                else if let opened = app?.bundleURL, MountoraUpdater.codeIdentity(opened) == identity {
+                    continuation.resume()
+                } else { continuation.resume(throwing: MountoraUpdateError.installer) }
+            }
+        }
+    }
+    #endif
+
     @objc private func showRecovery() {
         if Self.personal {
             notice("After eject, unplug and reconnect the Android device, unlock it, and choose File Transfer. Verify the destination of any interrupted writes before selecting Manual Retry.")
@@ -1241,7 +1374,56 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    #if MOUNTORA_UPDATER
+    private static func verifyUpdaterAlerts() throws {
+        guard let installed = MountoraVersion("0.2.5", build: "8") else { throw FinderBetaError.invalidSession }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let cases: [(String, String, String, [String])] = [
+            ("0.2.4", "7", "You're up to date!", ["OK"]),
+            ("0.2.5", "8", "You're up to date!", ["OK"]),
+            ("0.2.6", "9", "Mountora 0.2.6 (build 9)", ["Upgrade Now", "Later"])
+        ]
+        for (version, build, title, buttons) in cases {
+            let result = try MountoraUpdater.presentationFixture(installed: installed, version: version, build: build)
+            let alert = FinderBetaMenu.updateAlert(MountoraUpdatePresentation(result))
+            guard alert.messageText == title, alert.buttons.map(\.title) == buttons else {
+                throw FinderBetaError.invalidSession
+            }
+            if buttons.count == 2 {
+                guard alert.informativeText.contains("Release highlights\nVerified notes with a checksum.\nRead the guide."),
+                      !alert.informativeText.contains("https://example.org") else { throw FinderBetaError.invalidSession }
+            }
+            let stop = Timer(timeInterval: 0.2, repeats: false) { _ in
+                NSApplication.shared.stopModal(withCode: buttons.count == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn)
+            }
+            RunLoop.main.add(stop, forMode: .modalPanel)
+            let choice = alert.runModal()
+            guard choice == (buttons.count == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn) else {
+                throw FinderBetaError.invalidSession
+            }
+            print("Packaged updater alert: \(version) (\(build)) · \(title) · \(buttons.joined(separator: " / "))")
+        }
+    }
+    #endif
+
     private static func run() throws {
+        #if MOUNTORA_UPDATER
+        if CommandLine.arguments == [CommandLine.arguments[0], "--offline-updater-ui-check"] {
+            try verifyUpdaterAlerts()
+            return
+        }
+        if CommandLine.arguments == [CommandLine.arguments[0], "--offline-updater-check"] {
+            guard let resources = Bundle.main.resourceURL,
+                  let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                  MountoraVersion(version, build: build) != nil else { throw FinderBetaError.invalidSession }
+            let key = resources.appendingPathComponent("MountoraUpdatePublicKey")
+            let fingerprint = FileManager.default.fileExists(atPath: key.path) ? try MountoraUpdater.sha256(key) : "manual-only"
+            print("\(version) \(build) \(fingerprint)")
+            return
+        }
+        #endif
         let lease = try FinderBetaExclusiveLease()
         try FinderVolume.recoverStaleMounts(holding: lease)
         defer { withExtendedLifetime(lease) {} }

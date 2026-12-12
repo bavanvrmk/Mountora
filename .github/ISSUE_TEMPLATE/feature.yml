@@ -1,0 +1,10 @@
+name: Feature request
+description: Describe a Mountora workflow improvement.
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Workflow and limitation
+      description: Explain the obstacle and how you would verify an improvement.
+    validations:
+      required: true

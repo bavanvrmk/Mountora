@@ -1,23 +1,17 @@
 # Mountora
 
-[Release history](CHANGELOG.md)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Public beta](https://img.shields.io/badge/public_beta-v0.1.0--beta.2-blue)](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2)
 
-Mountora brings compatible Android USB storage into Finder on Apple silicon Macs running macOS 26 or later. Transfers run locally without accounts or telemetry.
+[Release history](CHANGELOG.md) · [Compatibility](COMPATIBILITY.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/pramitm1910-droid/Mountora/discussions)
 
-[Website](https://pramitm1910-droid.github.io/Mountora/) · [Download Beta](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2) · [Installation and recovery guide](https://pramitm1910-droid.github.io/Mountora/guide.html)
+Mountora lets you browse a USB-connected Android phone in macOS Finder and copy files in either direction. Built for Apple silicon and macOS 26 or later. Transfers run locally without accounts or telemetry. Keep originals and verify copies. Pause transfers on 0.2 build 3 because Finder can report incomplete or misleading results. Version 0.2.4 build 7 is the [recommended beta](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2).
 
-## Free & Open Source · MIT Licensed
+- [Build and verify](BUILD.md) · [Architecture and testing](docs/ARCHITECTURE.md) · [Maintainer workflows](docs/MAINTAINERS.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- [MIT license](LICENSE) for eligible first-party code and documentation. Original branding is reserved separately. Third-party materials retain their own terms in [the notices](legal/THIRD-PARTY-NOTICES.md).
+- [Approved first-party MIT scope](legal/FIRST-PARTY-LICENSE.txt)
 
-Rights-cleared first-party source is available under the [MIT license](LICENSE). Mountora artwork is reserved separately. See the [build instructions](BUILD.md) and [third-party notices](legal/THIRD-PARTY-NOTICES.md). The release source ZIP records the exact engineering revision used to build the installers.
+© 2026 Pramit M for rights-confirmed first-party materials. Mountora’s logos and brand icons are reserved. Support, privacy and security reports go to cordlark@gmail.com.
 
-## Mountora 0.2.4 build 7
-
-The public upload ceiling is **4 GiB−14 bytes (4,294,967,282 bytes)** on compatible writable MTP storage. Build 7 passed SHA-256 verification at this boundary on OPPO CPH2603. Finder MKV copies were verified on OPPO CPH2603 and Galaxy S24 FE. The OPPO boundary test over the bundled WebDAV service measured 34.2 MiB/s up and 27.8 MiB/s down over USB 2.0. Throughput and Finder responsiveness vary. USB 3 and Windows performance are unmeasured.
-
-Sparse allocation is unsupported. Use a fully allocated source and keep originals until SHA-256 matches. If a write outcome is uncertain, eject, unplug and reconnect before inspecting the destination. Automatic resume and in-place overwrite are unsupported. The installer is ad hoc signed and unnotarized. Independent clean-Mac acceptance is pending. Stable is unavailable.
-
-**Build 3 was withdrawn.** Pause build 3 transfers, keep originals and [read the integrity warning](docs/BUILD3-INTEGRITY-WARNING.md).
-
-## Contribute
-
-[Contribute to Mountora](CONTRIBUTING.md), [report device compatibility](https://github.com/pramitm1910-droid/Mountora/issues), or star the project on GitHub. Use [private security reporting](SECURITY.md) for vulnerabilities.
+Uploads normally stop at 4,294,967,282 bytes. A local signed qualification matching the device, firmware and fixed storage enables up to 10 GiB with compatible MTP operations. No qualification ships publicly. Sparse layout is unsupported. Finder may expand holes or reject the copy. Allow free Mac space for the full upload, Finder cache and at least 1 GiB of headroom. Verify SHA-256 after copying.

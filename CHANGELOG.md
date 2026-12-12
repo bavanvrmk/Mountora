@@ -4,6 +4,10 @@
 
 Mountora began as MacdroidBridge. The milestones below summarize checkpoints backed by repository or archive records. Source dates refer to commits. Package dates refer to retained archives. Public release times come from GitHub and are given in UTC. A version number by itself does not establish a public release.
 
+## 0.2.5 build 8 · Unpublished beta.3 candidate
+
+Adds **Check for Updates…**, a manual check of official GitHub releases. Mountora verifies Ed25519-signed metadata, the exact installer asset and SHA-256 before opening a compatible upgrade. The existing installer retains rollback and requires user confirmation. Finish copies, eject, disconnect Android and resolve uncertain writes before upgrading. Build 7 requires a manual upgrade to this first updater-enabled candidate. The upload ceiling, sparse-file limitation and Gatekeeper protections carry forward.
+
 ## Development checkpoints, October–December 2026
 
 | Date | Source checkpoint | Changes and limits |

@@ -23,5 +23,6 @@ with open(sys.argv[1], 'xb') as stream:
                        CFBundleName='Mountora', CFBundleDisplayName='Mountora',
                        **({'CFBundleIconFile': 'Mountora.icns'} if (Path(sys.argv[1]).parent / 'Resources/Mountora.icns').is_file() else {}), NSHumanReadableCopyright='© 2026 Pramit M',
                        CFBundleExecutable='MacdroidBridgeBeta', CFBundlePackageType='APPL',
-                       CFBundleVersion='7', CFBundleShortVersionString='0.2.4', LSUIElement=True,
+                       CFBundleVersion='8' if personal else '7', CFBundleShortVersionString='0.2.5' if personal else '0.2.4',
+                       LSUIElement=True, **({"MountoraUpdateChannel": "beta"} if personal else {}),
                        LSMinimumSystemVersion='26.0', USBBackendKind=backend), stream)

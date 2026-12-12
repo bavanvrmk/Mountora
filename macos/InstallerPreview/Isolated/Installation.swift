@@ -21,7 +21,7 @@ struct InstallationState: Codable, Equatable {
 }
 
 enum InstallerError: LocalizedError {
-    case unsafeTarget, invalidManifest, verificationFailed, busy, noRollback, noActiveCandidate, differentBetaRunning
+    case unsafeTarget, invalidManifest, verificationFailed, busy, noRollback, noActiveCandidate, differentBetaRunning, finderSessionActive
 
     var errorDescription: String? {
         switch self {
@@ -31,6 +31,7 @@ enum InstallerError: LocalizedError {
         case .busy: return "Another installer action is in progress."
         case .noRollback: return "No prior candidate is available."
         case .noActiveCandidate: return "No Finder beta is installed in the sandbox."
+        case .finderSessionActive: return "Finish copies, eject Android, and quit Mountora before changing the installation."
         case .differentBetaRunning: return "Quit the other Finder beta from its menu bar before opening the active candidate."
         }
     }
@@ -118,14 +119,52 @@ struct IsolatedInstallation {
                 try FileManager.default.moveItem(at: stage, to: destination)
                 try synchronizeDirectory(releases)
             }
+            #if MOUNTORA_INSTALL_INTERLOCK
+            // The installer copies inventory bytes. Preserve quarantine on
+            // the copied app too, before it can become the active release.
+            try Self.carryQuarantine(from: package, to: destination)
+            #endif
             if state.active != expectedManifest {
                 let prior = state.active ?? state.rollback
                 state = InstallationState(active: expectedManifest, rollback: prior == expectedManifest ? nil : prior)
+                #if MOUNTORA_UPDATER_TEST
+                if ProcessInfo.processInfo.environment["MOUNTORA_TEST_INTERRUPT_BEFORE_ACTIVATION"] == "1" {
+                    _exit(77)
+                }
+                #endif
                 try publish(state)
             }
             return state
         }
     }
+
+    #if MOUNTORA_INSTALL_INTERLOCK
+    private static func carryQuarantine(from source: URL, to destination: URL) throws {
+        let app = "payload/MacdroidBridgeBeta.app"
+        let attribute = "com.apple.quarantine"
+        let original = source.appendingPathComponent(app).path
+        let count = getxattr(original, attribute, nil, 0, 0, XATTR_NOFOLLOW)
+        let value: Data
+        if count < 0 && errno == ENOATTR {
+            // App Translocation can change the source path. An updater
+            // handoff must still leave the installed app quarantined.
+            guard ProcessInfo.processInfo.environment["MOUNTORA_UPDATE_HANDOFF"] == "1" else { return }
+            value = Data("0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));Mountora;".utf8)
+        } else {
+            guard (1...1024).contains(count) else { throw InstallerError.verificationFailed }
+            var originalValue = Data(count: count)
+            let read = originalValue.withUnsafeMutableBytes {
+                getxattr(original, attribute, $0.baseAddress, count, 0, XATTR_NOFOLLOW)
+            }
+            guard read == count else { throw InstallerError.verificationFailed }
+            value = originalValue
+        }
+        let installed = destination.appendingPathComponent(app).path
+        guard value.withUnsafeBytes({
+            setxattr(installed, attribute, $0.baseAddress, count, 0, XATTR_NOFOLLOW)
+        }) == 0 else { throw InstallerError.verificationFailed }
+    }
+    #endif
 
     @discardableResult
     func uninstall() throws -> InstallationState {

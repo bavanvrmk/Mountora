@@ -1,0 +1,28 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Offline regression and static analysis
+        run: sh validation/public-ci.sh
+      - name: Build artwork-free mock candidate
+        run: |
+          mkdir "$RUNNER_TEMP/mountora-mock"
+          sh macos/MacdroidBridgeApp/FinderBeta/build-personal.sh "$RUNNER_TEMP/mountora-mock" mock
+          cd "$RUNNER_TEMP/mountora-mock"
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-mock-test-package
+          path: |
+            ${{ runner.temp }}/mountora-mock/Mountora-Mock-Installer.zip
+            ${{ runner.temp }}/mountora-mock/Mountora-Mock-candidate.tar.gz
+            ${{ runner.temp }}/mountora-mock/SHA256SUMS
+          retention-days: 3

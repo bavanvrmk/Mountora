@@ -1,0 +1,13 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {"component": {"type": "application", "name": "Mountora", "version": "0.2.5+8", "bom-ref": "mountora"}},
+  "components": [
+    {"type": "framework", "name": "CPython (staged subset)", "version": "3.14.11", "bom-ref": "cpython", "purl": "pkg:generic/cpython@3.14.11", "licenses": [{"license": {"id": "Python-2.0"}}]},
+    {"type": "library", "name": "SQLite", "version": "3.50.4", "bom-ref": "sqlite", "scope": "required", "description": "Embedded in the staged _sqlite3 extension. Verified using sqlite3.sqlite_version."},
+    {"type": "library", "name": "HACL*", "bom-ref": "hacl", "description": "Incorporated CPython cryptographic code. Refer to the CPython 3.14.11 notices for attribution.", "licenses": [{"license": {"id": "MIT"}}]},
+    {"type": "operating-system", "name": "macOS", "bom-ref": "macos", "description": "Apple system frameworks, including CryptoKit, Foundation, AppKit, NetFS and IOUSBHost, and system zlib. Requires macOS 26 or later."}
+  ],
+  "dependencies": [{"ref": "mountora", "dependsOn": ["cpython", "macos"]}, {"ref": "cpython", "dependsOn": ["sqlite", "hacl", "macos"]}]
+}

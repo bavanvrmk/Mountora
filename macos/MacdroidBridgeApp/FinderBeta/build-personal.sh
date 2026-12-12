@@ -18,6 +18,11 @@ for asset in Mountora.icns MenuBarTemplate.png; do
     if [ -f "$source/../branding/$asset" ]; then cp "$source/../branding/$asset" "$resources/"; fi
 done
 cp "$source/../legal/FIRST-PARTY-LICENSE.txt" "$resources/"
+cp "$source/MacdroidBridgeApp/FinderBeta/extract-update.py" "$resources/"
+if [ -n "${MOUNTORA_UPDATE_PUBLIC_KEY:-}" ]; then
+    test "$(wc -c < "$MOUNTORA_UPDATE_PUBLIC_KEY" | tr -d ' ')" = 32
+    cp "$MOUNTORA_UPDATE_PUBLIC_KEY" "$resources/MountoraUpdatePublicKey"
+fi
 python3 -B "$source/../scripts/build-legal-pages.py" "$resources/Legal"
 for name in beta_session_state directory_spool finder_personal_service finder_ordinary_streaming finder_write_dav native_mock_dav synthetic_streaming_dav synthetic_write_dav synthetic_writes webdav; do
     cp "$source/WebDAVPrototype/$name.py" "$resources/"
@@ -55,7 +60,8 @@ assert hashlib.sha256(b"abc").hexdigest() == "ba7816bf8f01cfea414140de5dae2223b0
 ' "$resources/PythonRuntime" "$resources"
     set -- "$@" -D BUNDLED_PYTHON
 fi
-/usr/bin/swiftc -target arm64-apple-macosx26.0 -O -parse-as-library -D PERSONAL_USE "$@"     "$source/MacdroidBridgeApp/FinderBeta/FinderBeta.swift"     "$source/MacdroidBridgeApp/FinderBeta/FinderBetaStatus.swift" \
+/usr/bin/swiftc -target arm64-apple-macosx26.0 -O -parse-as-library -D PERSONAL_USE -D MOUNTORA_UPDATER "$@"     "$source/MacdroidBridgeApp/FinderBeta/FinderBeta.swift"     "$source/MacdroidBridgeApp/FinderBeta/FinderBetaStatus.swift" \
+    "$source/MacdroidBridgeApp/FinderBeta/MountoraUpdater.swift" \
     "$source/MacdroidBridgeApp/FinderBeta/PersonalAttachment.swift" \
     "$source/MTPProbe/Sources/MTPProbeLib/USBTargetSelection.swift" "$source/MTPProbe/Sources/MTPProbeLib/FinderUSBLease.swift" -framework NetFS     -o "$app/Contents/MacOS/MacdroidBridgeBeta"
 set --

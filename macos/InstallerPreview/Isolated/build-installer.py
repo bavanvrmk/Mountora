@@ -111,13 +111,16 @@ def build(archive, output, *, personal=False, offline_mock=False):
                                CFBundleName="Mountora Installer", CFBundleDisplayName="Mountora Installer",
                                **({"CFBundleIconFile": icon.name} if icon.is_file() else {}), NSHumanReadableCopyright="© 2026 Pramit M",
                                CFBundleExecutable=EXECUTABLE, CFBundlePackageType="APPL",
-                               CFBundleVersion="7", CFBundleShortVersionString="1.1.4",
+                               CFBundleVersion="8" if personal else "7", CFBundleShortVersionString="1.1.5" if personal else "1.1.4",
+                               MountoraSafeUpdateHandoff=personal and not offline_mock,
                                LSMinimumSystemVersion="26.0",
                                CandidateManifestSHA256=pin), file)
         subprocess.run(["/usr/bin/swiftc", "-target", "arm64-apple-macosx26.0", "-O", "-parse-as-library",
                         str(here / "Installation.swift"), str(here / "InstallerWindow.swift"),
                         str(here / "InstallerEntry.swift"),
-                        *(["-D", "PERSONAL_USE"] if personal and not offline_mock else []), "-o", str(binary)], check=True)
+                        *(["-D", "PERSONAL_USE", "-D", "MOUNTORA_INSTALL_INTERLOCK",
+                           str(here.parents[1] / "MTPProbe/Sources/MTPProbeLib/FinderUSBLease.swift")]
+                          if personal and not offline_mock else []), "-o", str(binary)], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
         shutil.move(app, output)

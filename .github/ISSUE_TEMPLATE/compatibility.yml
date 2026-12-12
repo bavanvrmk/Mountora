@@ -1,0 +1,17 @@
+name: Compatibility report
+description: Report a synthetic transfer or Finder navigation result.
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include model family, Android and macOS versions, build, USB link speed and storage type. Omit identifiers and logs.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result
+      description: Include direction, byte count, elapsed time, outcome and whether SHA-256 matched. Use disposable data.
+    validations:
+      required: true
