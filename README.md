@@ -1,5 +1,7 @@
 # Mountora
 
+[Release history](CHANGELOG.md)
+
 Mountora brings compatible Android USB storage into Finder on Apple silicon Macs running macOS 26 or later. Transfers run locally without accounts or telemetry.
 
 [Website](https://pramitm1910-droid.github.io/Mountora/) · [Download Beta](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2) · [Installation and recovery guide](https://pramitm1910-droid.github.io/Mountora/guide.html)

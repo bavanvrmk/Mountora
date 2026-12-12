@@ -1,0 +1,63 @@
+# Mountora changelog
+
+[Download the recommended beta, v0.1.0-beta.2](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2). Stable is unavailable. Earlier builds are historical records. The build 3 installer was withdrawn.
+
+Mountora began as MacdroidBridge. The milestones below summarize checkpoints backed by repository or archive records. Source dates refer to commits. Package dates refer to retained archives. Public release times come from GitHub and are given in UTC. A version number by itself does not establish a public release.
+
+## Development checkpoints, October–December 2026
+
+| Date | Source checkpoint | Changes and limits |
+| --- | --- | --- |
+| 2026-10-10 | `cb811811` | Initial project commit. No installer or public release recorded. |
+| 2026-10-24 | `73acf20f` | Read-only FSKit M0A prototype and path resources. |
+| 2026-10-28 | `5d018bac`, `4118d447`, `0414b4c6` | MTP and USB foundations, Finder WebDAV and device metadata integration. These were development checkpoints. |
+| 2026-11-08 | `eb3b0dd3`, `ab6d5d47` | M12.37 candidate and bounded M12.38 hardware validation. The retained manifest digest was `085ad15afdeaa107e1d6459b3ef72111bc697ace33f3378329b12af3d1246fa3`. The candidate was ad hoc signed and had no general distribution qualification. |
+| 2026-12-11 | `eaa9157a`, `f5f9a28e`, `255b7d17`, `0cdfad00` | Finder 0.2 build 2 source snapshot, private review and candidate hardening, plus bounded directory streaming. No public release or verified matching build 2 installer date or checksum is recorded here. |
+
+No independently identifiable Finder build 1 package, hash or release date was verified. These prototype references do not assign that build number retroactively.
+
+## 0.2 build 3 · Public beta.1, withdrawn
+
+Packaged 2026-12-12. [v0.1.0-beta.1 and integrity warning](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.1), published at 07:53:33 UTC. Mountora branding and public installer packaging were introduced at source checkpoint `e44d8731b0b5b2e7546b7839515d1e677108c07d`. The distribution tag is a historical publication checkpoint separate from the installer source.
+
+Finder could report error −36 or leave an incomplete or misleading transfer result. The installer download was withdrawn. Keep original files and verify previous copies. Archived installer SHA-256 `5884bacc2b012162a11f62d20982e92bfd1b331a6ed2d0d3a8ad6f5018bea068`.
+
+## 0.2.1 build 4 · Local evaluation, 2026-12-12
+
+Installer upgrade and recovery checks, fixes for MKV verification and directory delivery, grouped reads and overlap between input and USB writes. The mutation fence blocks unsafe continuation after an uncertain native write. The final verification package used application source `009d9e1f0140d333aac35bca330b801f344ddb3e`. Device-restricted large-file diagnostics were separate from ordinary upload admission. No public release or independent clean-Mac acceptance.
+
+The following digests identify distinct retained build 4 installer variants. They have no download links.
+
+| Variant | SHA-256 |
+| --- | --- |
+| Fenced | `6db40b676a06108cbd48b13aecc5b717d809b9d36e86b2123633cf08e5473779` |
+| Evaluation | `431db944b41006c32504009a34308cd51dd45a726b9f7d0ddbd3d7ad464ef401` |
+| Performance | `c75c271ac0f3be09a1224aa0ff94efd37e5fb59ba7e81096489e330dd18289f5` |
+| Pipelined | `d4a129f0df5a8e5273f79de03eab6dcb142db07e1e52194dafd4b01124d58e6c` |
+| Verification | `8fc3fbfd82d94828314958018986f831552a1a2e060139a6eaba3a4e8844dadc` |
+
+## 0.2.2 build 5 · Local evaluation, 2026-12-12
+
+Reported the verified USB link rate, paced read batches and passed 1 MiB and 100 MiB OPPO SHA-256 round trips. Uploads above 4 GiB−14 bytes remained disabled. Source reference `23ceecbf48da8c7a9786f5e543926865f413c583`. Archived installer SHA-256 `a5ddfa2892ceb3299a4adc34bf630188edf75fbf7c4b787f3b4b7235fa789f08`.
+
+## 0.2.3 build 6 · Private verification, 2026-12-12
+
+Added full chunked-body validation before native file creation, an artwork-free build path and a signed qualification for specific fixed storage. OPPO passed the ordinary 4 GiB−14 byte boundary and Samsung passed a qualified 10 GiB diagnostic. The qualification was local. The larger test used WebDAV and native readback. Sparse allocation remained unsupported. Source reference `50bb5f78c043982db72b8a867395e9bf2f33fb65`. Archived branded installer SHA-256 `dbe1818d76eb5bebc6eea0adebb22c28077bd5a08fcdd46623aef4ff7950eae2`.
+
+## 0.2.4 build 7 · Public beta.2, recommended
+
+Packaged 2026-12-12. [v0.1.0-beta.2](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2), published at 17:00:04 UTC. Added verified small-directory response caching, recognizable device names and Finder locations. The packaged runtime passed Finder MKV checks on Samsung and OPPO. The OPPO verified boundary was 4,294,967,282 bytes. Samsung’s qualified 10 GiB result remains engineering evidence. The shipped upload ceiling is 4 GiB−14 bytes and the public package includes no large-write qualification.
+
+Sparse allocation, automatic transfer resume and in-place overwrite are unsupported. The installers are unnotarized. Independent clean-Mac acceptance, USB 3 and Windows performance remain pending.
+
+[Published SHA256SUMS](https://github.com/pramitm1910-droid/Mountora/releases/download/v0.1.0-beta.2/SHA256SUMS) covers the branded installer, generic installer and exact source ZIP. The recommended branded installer digest is `0e38b5f62a940f542822d1abe0eec409319f4a8d95f82a6d30d5621407beb988`.
+
+## Rights-cleared source references
+
+The build inputs below were separately exported under the scoped MIT grant with third-party notices. Earlier commit IDs above record provenance. They do not grant rights to additional material in historical trees. Original artwork remains reserved.
+
+| Build | Exported source revision | Source ZIP SHA-256 and availability |
+| --- | --- | --- |
+| 5 | `23ceecbf48da8c7a9786f5e543926865f413c583` | `4018d1a71a79c52556bdd69b98cb1b2e92c9d3a30a289d1460bf8e54fd36def9` · retained source reference |
+| 6 | `50bb5f78c043982db72b8a867395e9bf2f33fb65` | `af9c2b1c76543f282fabf56775901662a76d17d7a9ec336ae13a14587a727a97` · retained source reference |
+| 7 | `36cbabc6239ed8b8eb25d84f3fc460898dd8991a` | `0e9d2cf082c7a7abde4ba0e127e22f1755602e02a031dc114121f680fffa17fe` · [exact MIT source ZIP](https://github.com/pramitm1910-droid/Mountora/releases/download/v0.1.0-beta.2/Mountora-source.zip) and [public source tag](https://github.com/pramitm1910-droid/Mountora/tree/v0.1.0-beta.2) |
