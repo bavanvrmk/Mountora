@@ -1,12 +1,12 @@
 # Mountora changelog
 
-[Download the recommended beta, v0.1.0-beta.2](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2). Stable is unavailable. Earlier builds are historical records. The build 3 installer was withdrawn.
+[Download the recommended beta, v0.1.0-beta.3](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.3). Stable is unavailable. Earlier builds are historical records. The build 3 installer was withdrawn.
 
 Mountora began as MacdroidBridge. The milestones below summarize checkpoints backed by repository or archive records. Source dates refer to commits. Package dates refer to retained archives. Public release times come from GitHub and are given in UTC. A version number by itself does not establish a public release.
 
-## 0.2.5 build 8 · Unpublished beta.3 candidate
+## 0.2.5 build 8 · Public beta.3
 
-Adds **Check for Updates…**, a manual check of official GitHub releases. Mountora verifies Ed25519-signed metadata, the exact installer asset and SHA-256 before opening a compatible upgrade. The existing installer retains rollback and requires user confirmation. Finish copies, eject, disconnect Android and resolve uncertain writes before upgrading. Build 7 requires a manual upgrade to this first updater-enabled candidate. The upload ceiling, sparse-file limitation and Gatekeeper protections carry forward.
+Adds **Check for Updates…**, a manual check of official GitHub releases. Mountora verifies Ed25519-signed metadata, the exact installer asset and SHA-256 before opening a compatible upgrade. The existing installer retains rollback and requires user confirmation. Finish copies, eject, disconnect Android and resolve uncertain writes before upgrading. Build 7 requires a manual upgrade to this first updater-enabled release. The upload ceiling, sparse-file limitation and Gatekeeper protections carry forward.
 
 ## Development checkpoints, October–December 2026
 
@@ -48,7 +48,7 @@ Reported the verified USB link rate, paced read batches and passed 1 MiB and 100
 
 Added full chunked-body validation before native file creation, an artwork-free build path and a signed qualification for specific fixed storage. OPPO passed the ordinary 4 GiB−14 byte boundary and Samsung passed a qualified 10 GiB diagnostic. The qualification was local. The larger test used WebDAV and native readback. Sparse allocation remained unsupported. Source reference `50bb5f78c043982db72b8a867395e9bf2f33fb65`. Archived branded installer SHA-256 `dbe1818d76eb5bebc6eea0adebb22c28077bd5a08fcdd46623aef4ff7950eae2`.
 
-## 0.2.4 build 7 · Public beta.2, recommended
+## 0.2.4 build 7 · Public beta.2, previous release
 
 Packaged 2026-12-12. [v0.1.0-beta.2](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2), published at 17:00:04 UTC. Added verified small-directory response caching, recognizable device names and Finder locations. The packaged runtime passed Finder MKV checks on Samsung and OPPO. The OPPO verified boundary was 4,294,967,282 bytes. Samsung’s qualified 10 GiB result remains engineering evidence. The shipped upload ceiling is 4 GiB−14 bytes and the public package includes no large-write qualification.
 
