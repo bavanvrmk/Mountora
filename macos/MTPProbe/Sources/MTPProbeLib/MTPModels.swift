@@ -24,6 +24,20 @@ public struct MTPDeviceInfo {
     public let deviceVersion: String
     public let serialNumber: String
 
+    /// Display metadata only; do not substitute serial identity for a model.
+    public var displayModel: String? {
+        let value = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let serial = serialNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 255,
+              serial.isEmpty || value.range(of: serial, options: .caseInsensitive) == nil else { return nil }
+        return value
+    }
+
+    public var supportsDeviceFriendlyName: Bool {
+        operationsSupported.contains(MTPOperationCode.getDevicePropValue.rawValue) &&
+            devicePropertiesSupported.contains(MTPDevicePropertyCode.deviceFriendlyName.rawValue)
+    }
+
     /// Parse a GetDeviceInfo payload (the bytes after the 12-byte MTP header).
     public static func parse(from data: Data) throws -> MTPDeviceInfo {
         var reader = MTPDataReader(data: data)
@@ -171,6 +185,8 @@ public struct MTPObjectInfo {
     public let objectFormat: UInt16
     public let protectionStatus: UInt16
     public let objectCompressedSize: UInt32  // 0xFFFFFFFF means use 64-bit property
+    public var objectSize64: UInt64? = nil
+    public var resolvedSize: UInt64? { isDirectory ? nil : MTPLargeObject.size(compressed: objectCompressedSize, property: objectSize64) }
     public let thumbFormat: UInt16
     public let thumbCompressedSize: UInt32
     public let thumbPixWidth: UInt32

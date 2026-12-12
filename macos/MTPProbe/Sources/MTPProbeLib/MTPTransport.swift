@@ -2,6 +2,7 @@ import Foundation
 import IOKit
 #if canImport(IOUSBHost)
 import IOUSBHost
+import os
 #endif
 
 /// Abstraction over raw USB bulk endpoints, supporting dependency injection for tests
@@ -55,6 +56,14 @@ public struct MTPTransportErrorClassifier {
     public static let kIOUSBPipeStalled: Int = Int(Int32(bitPattern: codeIOUSBPipeStalled))
     public static let kIOUSBTransactionReturned: Int = Int(Int32(bitPattern: codeIOUSBTransactionReturned))
     public static let kIOUSBTransactionTimeout: Int = Int(Int32(bitPattern: codeIOUSBTransactionTimeout))
+
+    public static func isTimeout(_ error: Error) -> Bool {
+        if case MTPDeviceError.transportTimedOut = error { return true }
+        let value = error as NSError
+        let code = UInt32(truncatingIfNeeded: value.code)
+        return code == 0xe00002d6 || code == codeIOUSBTransactionTimeout ||
+            (value.domain == NSPOSIXErrorDomain && value.code == 60)
+    }
 
     /// Returns true if the error indicates a physical disconnect, interface termination, or fatal stall.
     public static func isTerminal(_ error: Error) -> Bool {
@@ -130,8 +139,12 @@ public final class IOUSBHostMTPTransport: MTPTransport {
     public let bulkOutMaxPacketSize: Int
 
     private let lifetime: MTPTransportResourceLifetime
+    private static let log = Logger(subsystem: "org.macdroidbridge.personal", category: "usb-transport")
+    public var resourceCleanupCompleted: Bool { lifetime.cleanupState == .destroyed }
 
-    public init(service: io_service_t) throws {
+    public init(service: io_service_t, interestHandler: IOUSBHostInterestHandler? = nil,
+                finderLease: Int32? = nil) throws {
+        let lease = try FinderUSBLease.retain(finderLease)
         // Log allowlisted interface properties
         var properties: Unmanaged<CFMutableDictionary>?
         let propertiesResult = IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0)
@@ -145,53 +158,61 @@ public final class IOUSBHostMTPTransport: MTPTransport {
             let summary = safeKeys.compactMap { key in
                 registryProperties[key].map { "\(key)=\($0)" }
             }.joined(separator: ", ")
-            print("MTP interface service properties: \(summary.isEmpty ? "(no allowlisted properties found)" : summary)")
+            Self.log.debug("MTP interface service properties: \(summary, privacy: .public)")
         } else {
-            print("MTP interface service properties unavailable (IORegistry result: \(propertiesResult))")
+            Self.log.debug("MTP interface service properties unavailable (IORegistry result: \(propertiesResult, privacy: .public))")
         }
 
-        let intf: IOUSBHostInterface
-        do {
-            intf = try IOUSBHostInterface(__ioService: service, options: [], queue: nil, interestHandler: nil)
-        } catch {
-            let nsError = error as NSError
-            print("IOUSBHostInterface initialization error: \(String(describing: error))")
-            print("IOUSBHostInterface NSError domain: \(nsError.domain), code: \(nsError.code), description: \(nsError.localizedDescription)")
-            throw MTPDeviceError.failedToCreateInterface
-        }
-
-        let confDesc = intf.configurationDescriptor
-        let intfDesc = intf.interfaceDescriptor
-        var epDesc = IOUSBGetNextEndpointDescriptor(confDesc, intfDesc, nil)
-
-        var foundIn: IOUSBHostPipe?
-        var foundOut: IOUSBHostPipe?
-        var outPacketSize = 0
-
-        while let desc = epDesc {
-            let addr = IOUSBGetEndpointAddress(desc)
-            let dir = IOUSBGetEndpointDirection(desc)
-            let type = IOUSBGetEndpointType(desc)
-
-            if type == 2 { // Bulk
-                if dir == 1, foundIn == nil {
-                    foundIn = try? intf.copyPipe(withAddress: Int(addr))
-                } else if dir == 0, foundOut == nil {
-                    foundOut = try? intf.copyPipe(withAddress: Int(addr))
-                    outPacketSize = Int(UInt16(littleEndian: desc.pointee.wMaxPacketSize) & 0x07ff)
+        let (intf, bulkIn, bulkOut, outPacketSize) = try USBInterfaceAcquisitionDiagnostics.acquire(
+            createInterface: {
+                try IOUSBHostInterface(__ioService: service, options: [], queue: nil,
+                                       interestHandler: interestHandler)
+            },
+            prepareEndpoints: { intf -> (IOUSBHostPipe, IOUSBHostPipe, Int) in
+                // The service's current configuration/alternate setting supplies
+                // these descriptors. Do not change device configuration here.
+                let confDesc = intf.configurationDescriptor
+                let intfDesc = intf.interfaceDescriptor
+                var epDesc = IOUSBGetNextEndpointDescriptor(confDesc, intfDesc, nil)
+                var foundIn: IOUSBHostPipe?
+                var foundOut: IOUSBHostPipe?
+                var outPacketSize = 0
+                while let desc = epDesc {
+                    let addr = IOUSBGetEndpointAddress(desc)
+                    let dir = IOUSBGetEndpointDirection(desc)
+                    let type = IOUSBGetEndpointType(desc)
+                    if type == 2 { // Bulk
+                        if dir == 1, foundIn == nil {
+                            do { foundIn = try intf.copyPipe(withAddress: Int(addr)) }
+                            catch {
+                                throw USBInterfaceAcquisitionFailure.native(.copyBulkInPipe, error: error,
+                                    userClientCreated: true, endpointSetupReached: true)
+                            }
+                        } else if dir == 0, foundOut == nil {
+                            do { foundOut = try intf.copyPipe(withAddress: Int(addr)) }
+                            catch {
+                                throw USBInterfaceAcquisitionFailure.native(.copyBulkOutPipe, error: error,
+                                    userClientCreated: true, endpointSetupReached: true)
+                            }
+                            outPacketSize = Int(UInt16(littleEndian: desc.pointee.wMaxPacketSize) & 0x07ff)
+                        }
+                    }
+                    epDesc = IOUSBGetNextEndpointDescriptor(confDesc, intfDesc,
+                        UnsafeRawPointer(desc).assumingMemoryBound(to: IOUSBDescriptorHeader.self))
                 }
-            }
-
-            epDesc = IOUSBGetNextEndpointDescriptor(
-                confDesc,
-                intfDesc,
-                UnsafeRawPointer(desc).assumingMemoryBound(to: IOUSBDescriptorHeader.self)
-            )
-        }
-
-        guard let bulkIn = foundIn, let bulkOut = foundOut, outPacketSize > 0 else {
-            throw MTPDeviceError.pipesNotFound
-        }
+                guard let bulkIn = foundIn else {
+                    throw USBInterfaceAcquisitionFailure.missing(.bulkInEndpointMissing)
+                }
+                guard let bulkOut = foundOut else {
+                    throw USBInterfaceAcquisitionFailure.missing(.bulkOutEndpointMissing)
+                }
+                guard outPacketSize > 0 else {
+                    throw USBInterfaceAcquisitionFailure.missing(.bulkOutPacketSize)
+                }
+                return (bulkIn, bulkOut, outPacketSize)
+            },
+            destroyInterface: { $0.destroy() }
+        )
 
         self.bulkInPipe = bulkIn
         self.bulkOutPipe = bulkOut
@@ -211,10 +232,12 @@ public final class IOUSBHostMTPTransport: MTPTransport {
                 }
                 requests.wait()
             },
-            destroy: { intf.destroy() }
+            destroy: {
+                intf.destroy()
+                try? lease.close()
+            }
         )
-        print("Bulk OUT endpoint packet size: \(outPacketSize)")
-        print("Successfully created IOUSBHostInterface and located bulk pipes.")
+        Self.log.debug("Opened MTP bulk pipes with OUT packet size \(outPacketSize, privacy: .public)")
     }
 
     public func write(data: Data, timeout: TimeInterval) throws {
@@ -234,6 +257,9 @@ public final class IOUSBHostMTPTransport: MTPTransport {
                     )
                 }
             } catch {
+                if MTPTransportErrorClassifier.isTimeout(error) {
+                    throw MTPDeviceError.transportTimedOut
+                }
                 if isTerminalError(error) {
                     throw MTPDeviceError.deviceDisconnected(error.localizedDescription)
                 }
@@ -243,8 +269,11 @@ public final class IOUSBHostMTPTransport: MTPTransport {
     }
 
     public func read(maxSize: Int, timeout: TimeInterval) throws -> Data {
-        try lifetime.performIO {
-            let receiveBuffer = NSMutableData(length: maxSize)!
+        try lifetime.performIO { try autoreleasepool {
+            guard maxSize > 0, maxSize <= MTPBulkMaxPacketSize,
+                  let receiveBuffer = NSMutableData(length: maxSize) else {
+                throw MTPDeviceError.receiveDataFailed("Invalid bounded USB read size")
+            }
             var receivedBytes: Int = 0
 
             do {
@@ -254,14 +283,20 @@ public final class IOUSBHostMTPTransport: MTPTransport {
                     completionTimeout: timeout
                 )
             } catch {
+                if MTPTransportErrorClassifier.isTimeout(error) {
+                    throw MTPDeviceError.transportTimedOut
+                }
                 if isTerminalError(error) {
                     throw MTPDeviceError.deviceDisconnected(error.localizedDescription)
                 }
                 throw MTPDeviceError.receiveDataFailed(error.localizedDescription)
             }
 
+            guard receivedBytes >= 0, receivedBytes <= maxSize else {
+                throw MTPDeviceError.receiveDataFailed("USB returned invalid byte count")
+            }
             return Data(bytes: receiveBuffer.bytes, count: receivedBytes)
-        }
+        } }
     }
 
     public func abort() {

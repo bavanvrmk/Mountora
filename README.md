@@ -1,21 +1,21 @@
 # Mountora
 
-Mountora brings compatible Android storage into Finder over USB so you can browse and copy files on your Mac.
+Mountora brings compatible Android USB storage into Finder on Apple silicon Macs running macOS 26 or later. Transfers run locally without accounts or telemetry.
 
-[Website](https://pramitm1910-droid.github.io/Mountora/) · [Download the open beta](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.1) · [Installation guide](https://pramitm1910-droid.github.io/Mountora/guide.html#installation)
+[Website](https://pramitm1910-droid.github.io/Mountora/) · [Download Beta](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.2) · [Installation and recovery guide](https://pramitm1910-droid.github.io/Mountora/guide.html)
 
-## Open beta
+## Free & Open Source · MIT Licensed
 
-The free public beta is **v0.1.0-beta.1**. The app displays version **0.2 (build 3)**. Download the installer ZIP from the release and verify it against the published SHA-256 before opening it. The installer is unnotarized. Independent clean-Mac installation validation of the final build is pending. Back up important files and start with disposable copies. [Installation and recovery instructions](https://pramitm1910-droid.github.io/Mountora/guide.html#installation)
+Rights-cleared first-party source is available under the [MIT license](LICENSE). Mountora artwork is reserved separately. See the [build instructions](BUILD.md) and [third-party notices](legal/THIRD-PARTY-NOTICES.md). The release source ZIP records the exact engineering revision used to build the installers.
 
-## Compatibility
+## Mountora 0.2.4 build 7
 
-Mountora requires an Apple silicon Mac running macOS 26 or later and a data-capable USB cable.
+The public upload ceiling is **4 GiB−14 bytes (4,294,967,282 bytes)** on compatible writable MTP storage. Build 7 passed SHA-256 verification at this boundary on OPPO CPH2603. Finder MKV copies were verified on OPPO CPH2603 and Galaxy S24 FE. The OPPO boundary test over the bundled WebDAV service measured 34.2 MiB/s up and 27.8 MiB/s down over USB 2.0. Throughput and Finder responsiveness vary. USB 3 and Windows performance are unmeasured.
 
-Mountora supports compatible Android devices using USB File Transfer (MTP). Tested on selected Android devices. Compatibility with additional models is being evaluated during the public beta.
+Sparse allocation is unsupported. Use a fully allocated source and keep originals until SHA-256 matches. If a write outcome is uncertain, eject, unplug and reconnect before inspecting the destination. Automatic resume and in-place overwrite are unsupported. The installer is ad hoc signed and unnotarized. Independent clean-Mac acceptance is pending. Stable is unavailable.
 
-Previous physical testing covered the Samsung Galaxy S24 FE (SM-S721B) and OPPO F25 Pro 5G (CPH2603). [Test coverage and limitations](https://pramitm1910-droid.github.io/Mountora/guide.html#compatibility)
+**Build 3 was withdrawn.** Pause build 3 transfers, keep originals and [read the integrity warning](docs/BUILD3-INTEGRITY-WARNING.md).
 
-## Feedback
+## Contribute
 
-Share your Android device model, macOS version and any issues you encountered. [Support and feedback](SUPPORT.md) · [Private security reporting](SECURITY.md) · [Legal and license information](https://pramitm1910-droid.github.io/Mountora/legal/)
+[Contribute to Mountora](CONTRIBUTING.md), [report device compatibility](https://github.com/pramitm1910-droid/Mountora/issues), or star the project on GitHub. Use [private security reporting](SECURITY.md) for vulnerabilities.

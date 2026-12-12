@@ -5,6 +5,8 @@ import IOUSBHost
 #endif
 
 public enum MTPDeviceError: Error, CustomStringConvertible, Equatable {
+    case protocolRejected(UInt16)
+    case transportTimedOut
     case failedToCreateInterface
     case pipesNotFound
     case sendCommandFailed(String)
@@ -23,6 +25,8 @@ public enum MTPDeviceError: Error, CustomStringConvertible, Equatable {
 
     public var description: String {
         switch self {
+        case .protocolRejected(let code): return "MTP protocol rejection: \(code)"
+        case .transportTimedOut: return "USB transfer timeout"
         case .failedToCreateInterface:
             return "Failed to create IOUSBHostInterface"
         case .pipesNotFound:
@@ -51,6 +55,11 @@ public enum MTPDeviceError: Error, CustomStringConvertible, Equatable {
 
 public class MTPDevice {
     private let transport: MTPTransport
+    private let logsDiagnostics: Bool
+    private var advertisedOperations: Set<UInt16>?
+    public var supportsPartial64: Bool { advertisedOperations?.contains(MTPOperationCode.getPartialObject64.rawValue) == true }
+    public var supportsPartial32: Bool { advertisedOperations?.contains(MTPOperationCode.getPartialObject.rawValue) == true }
+    public var peakReceiveBufferBytes: Int { receiveDecoder.peakBufferedByteCount }
     private let receiveDecoder = MTPReceiveDecoder(maximumReadSize: MTPBulkMaxPacketSize)
     private let coordinator = MTPSessionCoordinator()
     private let shutdownLock = NSLock()
@@ -69,16 +78,54 @@ public class MTPDevice {
         return isShutdown || coordinator.isFailed
     }
 
+#if canImport(IOUSBHost)
+    /// Whether the owned IOUSBHost user client has finished its destroy call.
+    public var usbResourceCleanupCompleted: Bool? {
+        (transport as? IOUSBHostMTPTransport)?.resourceCleanupCompleted
+    }
+#endif
+
     /// Initialize with an injected MTPTransport (useful for unit tests and mocks).
-    public init(transport: MTPTransport) {
+    public init(transport: MTPTransport, logsDiagnostics: Bool = true) {
         self.transport = transport
+        self.logsDiagnostics = logsDiagnostics
     }
 
 #if canImport(IOUSBHost)
+    /// Probe precisely the same initializer inputs as the production transport,
+    /// then release the interface without discovering pipes or sending MTP data.
+    public static func acquireInterfaceOnly(service: io_service_t) throws {
+        let lease = try FinderUSBLease.retain()
+        defer { withExtendedLifetime(lease) {} }
+        let termination = MTPUSBTerminationBridge()
+        try USBInterfaceAcquisitionDiagnostics.acquireInterfaceOnly(
+            createInterface: {
+                try IOUSBHostInterface(__ioService: service, options: [], queue: nil,
+                                       interestHandler: termination.interestHandler)
+            }, destroyInterface: { $0.destroy() })
+        if termination.isTerminated {
+            throw USBInterfaceAcquisitionFailure(.terminationDuringAcquisition, nativeCode: nil,
+                classification: .disconnected, userClientCreated: true,
+                endpointSetupReached: false, resourceCleanup: .complete)
+        }
+    }
+
     /// Initialize with an active IOKit USB interface service.
-    public convenience init(service: io_service_t) throws {
-        let usbTransport = try IOUSBHostMTPTransport(service: service)
+    public convenience init(service: io_service_t, onDisconnect: (() -> Void)? = nil) throws {
+        let termination = MTPUSBTerminationBridge()
+        let usbTransport = try IOUSBHostMTPTransport(service: service, interestHandler: termination.interestHandler)
         self.init(transport: usbTransport)
+        termination.bind(stopAdmission: {}, invalidate: { [weak self] in
+            self?.disconnect(reason: "USB interface terminated")
+            onDisconnect?()
+        })
+        if termination.isTerminated {
+            shutdown()
+            throw USBInterfaceAcquisitionFailure(.terminationDuringAcquisition, nativeCode: nil,
+                classification: .disconnected, userClientCreated: true,
+                endpointSetupReached: true,
+                resourceCleanup: usbResourceCleanupCompleted == true ? .complete : .pending)
+        }
     }
 #endif
 
@@ -115,12 +162,12 @@ public class MTPDevice {
                 transactionID: openTxID,
                 parameters: [sessionID]
             )
-            print("OpenSession command hex: \(hexDump(command.serialise()))")
+            if logsDiagnostics { print("OpenSession command hex: \(hexDump(command.serialise()))") }
             try writeUSBData(command.serialise())
             let response = try readResponse(logLabel: "OpenSession")
             try validate(response: response, transactionID: openTxID)
             if response.isOK {
-                print("MTP Session Opened Successfully!")
+                if logsDiagnostics { print("MTP Session Opened Successfully!") }
                 return sessionID
             }
             if response.responseCode == MTPResponseCode.sessionAlreadyOpen.rawValue {
@@ -131,11 +178,9 @@ public class MTPDevice {
                         "SessionAlreadyOpen response must contain one non-zero session ID parameter"
                     )
                 }
-                throw MTPDeviceError.sendCommandFailed(
-                    "SessionAlreadyOpen (session ID: \(existingSessionID)). Reconnect the phone to establish a fresh session; refusing to reuse unknown transaction state."
-                )
+                throw MTPDeviceError.protocolRejected(response.responseCode)
             }
-            throw MTPDeviceError.sendCommandFailed("Failed to open session. Code: 0x\(String(response.responseCode, radix: 16))")
+            throw MTPDeviceError.protocolRejected(response.responseCode)
         }
     }
     
@@ -150,14 +195,38 @@ public class MTPDevice {
                 throw MTPDeviceError.sendCommandFailed("CloseSession failed: 0x\(String(response.responseCode, radix: 16))")
             }
             try scope.completeTransaction(transactionID)
-            print("MTP Session Closed Successfully!")
+            if logsDiagnostics { print("MTP Session Closed Successfully!") }
         }
     }
 
     public func getDeviceInfo(timeout: TimeInterval? = nil) throws -> MTPDeviceInfo {
         try coordinator.perform(timeout: timeout) { scope in
             let data = try executeCommand(.getDeviceInfo, scope: scope)
-            return try MTPDeviceInfo.parse(from: data.payload)
+            let info = try MTPDeviceInfo.parse(from: data.payload)
+            advertisedOperations = Set(info.operationsSupported)
+            return info
+        }
+    }
+
+    public func contentCapabilities() throws -> (partial64: Bool, partial32: Bool) {
+        if advertisedOperations == nil { _ = try getDeviceInfo() }
+        return (supportsPartial64, supportsPartial32)
+    }
+
+    /// Read the optional MTP DeviceFriendlyName property (0xD402) only when
+    /// both the operation and property were advertised by GetDeviceInfo.
+    /// The value is user metadata and must not be included in diagnostics.
+    public func getDeviceFriendlyName(deviceInfo: MTPDeviceInfo,
+                                      timeout: TimeInterval? = nil) throws -> String? {
+        guard deviceInfo.supportsDeviceFriendlyName else { return nil }
+        return try coordinator.perform(timeout: timeout) { scope in
+            let data = try executeCommand(.getDevicePropValue,
+                                          parameters: [UInt32(MTPDevicePropertyCode.deviceFriendlyName.rawValue)],
+                                          scope: scope)
+            var reader = MTPDataReader(data: data.payload)
+            let value = try reader.readMTPString(strict: true)
+            guard reader.bytesRemaining == 0 else { throw MTPParseError.malformed("Trailing device property data") }
+            return value.isEmpty ? nil : value
         }
     }
     
@@ -235,7 +304,86 @@ public class MTPDevice {
         return try boundedHandles(rootMetadataCommand(.getObjectHandles, parameters: [storage, 0, parent ?? 0xFFFFFFFF]), maximum: 4096)
     }
     public func getBrowserInfo(_ handle: UInt32) throws -> MTPObjectInfo {
-        try MTPObjectInfo.parse(objectHandle: handle, from: rootMetadataCommand(.getObjectInfo, parameters: [handle]), strict: true)
+        var info = try MTPObjectInfo.parse(objectHandle: handle, from: rootMetadataCommand(.getObjectInfo, parameters: [handle]), strict: true)
+        if !info.isDirectory && info.objectCompressedSize == UInt32.max {
+            info.objectSize64 = try getObjectSize64(handle: handle)
+        }
+        return info
+    }
+
+    /// Metadata only. An unsupported ObjectSize stays unknown, never zero.
+    public func getObjectSize64(handle: UInt32) throws -> UInt64? {
+        if advertisedOperations == nil { _ = try getDeviceInfo() }
+        guard advertisedOperations?.contains(MTPOperationCode.getObjectPropValue.rawValue) == true else { return nil }
+        return try coordinator.perform { scope in
+            let tx = try scope.allocateTransactionID()
+            try writeUSBData(MTPCommandContainer(code: .getObjectPropValue, transactionID: tx,
+                                                parameters: [handle, 0xDC04]).serialise())
+            let value = try receiveContainer(operationCode: MTPOperationCode.getObjectPropValue.rawValue,
+                                             transactionID: tx, maximumContainerLength: 32)
+            if value.header.containerType == MTPContainerType.response.rawValue {
+                let response = try value.responseContainer()
+                try validate(response: response, transactionID: tx)
+                try scope.completeTransaction(tx)
+                guard !response.isOK else { throw MTPParseError.malformed("ObjectSize missing data") }
+                return nil
+            }
+            let response = try readResponse(transactionID: tx)
+            try validate(response: response, transactionID: tx)
+            try scope.completeTransaction(tx)
+            guard response.isOK else { return nil }
+            return try MTPLargeObject.parseObjectSize(value.payload)
+        }
+    }
+
+    /// Advertised 32/64-bit partial operation. Bounded count, exact framing,
+    /// exact response byte-count parameter, synchronous sink/backpressure.
+    public func getPartialObject(handle: UInt32, offset: UInt64, count: UInt32,
+                                 onChunk: (Data) throws -> Void) throws -> UInt64 {
+        let extended = supportsPartial64
+        guard extended || (supportsPartial32 && offset <= UInt64(UInt32.max)) else {
+            throw MTPDeviceError.protocolRejected(MTPResponseCode.operationNotSupported.rawValue)
+        }
+        let parameters = try MTPLargeObject.partialParameters(handle: handle, offset: offset, count: count, extended: extended)
+        let operation: MTPOperationCode = extended ? .getPartialObject64 : .getPartialObject
+        return try coordinator.perform { scope in
+            let tx = try scope.allocateTransactionID()
+            try writeUSBData(MTPCommandContainer(code: operation, transactionID: tx, parameters: parameters).serialise())
+            var received: UInt64 = 0
+            var dataPhase = false
+            var responsePayload = Data()
+            let header = try receiveDecoder.receive(read: { try self.readBulkInTransfer() }, expectedDataLength: UInt64(count),
+                onHeader: { h in
+                    guard h.transactionID == tx,
+                          h.containerType == MTPContainerType.response.rawValue ||
+                          (h.containerType == MTPContainerType.data.rawValue && h.code == operation.rawValue) else {
+                        throw MTPParseError.malformed("Partial data identity")
+                    }
+                    dataPhase = h.containerType == MTPContainerType.data.rawValue
+                }, onPayload: { chunk in
+                    if dataPhase {
+                        guard UInt64(chunk.count) <= UInt64(count)-received else { throw MTPParseError.malformed("Partial count") }
+                        received += UInt64(chunk.count)
+                        try onChunk(chunk)
+                    } else { responsePayload.append(chunk) }
+                })
+            if !dataPhase {
+                let response = try MTPReceivedContainer(header: header, payload: responsePayload).responseContainer()
+                try validate(response: response, transactionID: tx)
+                try scope.completeTransaction(tx)
+                guard !response.isOK else { throw MTPParseError.malformed("Partial response missing data") }
+                throw MTPDeviceError.protocolRejected(response.responseCode)
+            }
+            guard header.containerLength == count + 12 else { throw MTPParseError.malformed("Partial container length") }
+            let response = try readResponse(transactionID: tx)
+            try validate(response: response, transactionID: tx)
+            try scope.completeTransaction(tx)
+            guard response.isOK else { throw MTPDeviceError.protocolRejected(response.responseCode) }
+            guard received == UInt64(count), response.parameters == [count] else {
+                throw MTPParseError.malformed("Partial response count")
+            }
+            return received
+        }
     }
     private func boundedHandles(_ data: Data, maximum: Int) throws -> [UInt32] {
         var reader = MTPDataReader(data: data)
@@ -251,16 +399,20 @@ public class MTPDevice {
         return values
     }
 
-    private func rootMetadataCommand(_ code: MTPOperationCode, parameters: [UInt32]) throws -> Data {
+    private func rootMetadataCommand(_ code: MTPOperationCode, parameters: [UInt32],
+                                     maximumContainerLength: UInt32 = 1_048_576,
+                                     diagnosticCap: Bool = false) throws -> Data {
         try coordinator.perform { scope in
             let tx = try scope.allocateTransactionID()
             let command = MTPCommandContainer(code: code, transactionID: tx, parameters: parameters)
-            print("MTP root metadata command: " + hexDump(command.serialise()))
+            if logsDiagnostics { print("MTP root metadata command: " + hexDump(command.serialise())) }
             try writeUSBData(command.serialise())
             let data = try readData(operationCode: code.rawValue, transactionID: tx,
-                                    maximumContainerLength: 1_048_576)
+                                    maximumContainerLength: maximumContainerLength, diagnosticCap: diagnosticCap)
             try scope.completeTransaction(tx)
-            print(String(format: "Root metadata response: opcode 0x%04X, transaction %u, 0x2001 OK", code.rawValue, tx))
+            if logsDiagnostics {
+                print(String(format: "Root metadata response: opcode 0x%04X, transaction %u, 0x2001 OK", code.rawValue, tx))
+            }
             return data.payload
         }
     }
@@ -272,10 +424,17 @@ public class MTPDevice {
         }
     }
 
+    private func requireAdvertisedGetObject() throws {
+        if let operations = advertisedOperations, !operations.contains(MTPOperationCode.getObject.rawValue) {
+            throw MTPDeviceError.protocolRejected(MTPResponseCode.operationNotSupported.rawValue)
+        }
+    }
+
     /// Stream the GetObject data phase into temporary storage, then require OK.
     /// The existing Data API returns a read-only file mapping, not a heap copy.
     public func getObject(handle: UInt32, timeout: TimeInterval? = nil) throws -> Data {
-        try coordinator.perform(timeout: timeout) { scope in
+        try requireAdvertisedGetObject()
+        return try coordinator.perform(timeout: timeout) { scope in
             let txID = try scope.allocateTransactionID()
             let command = MTPCommandContainer(code: .getObject, transactionID: txID, parameters: [handle])
             try writeUSBData(command.serialise())
@@ -285,6 +444,129 @@ public class MTPDevice {
         }
     }
 
+    /// Receive a complete GetObject directly into a private file, validating
+    /// both MTP containers before returning success. No whole-file Data value
+    /// is created on this path.
+    public func getObject(handle: UInt32, to destination: URL, timeout: TimeInterval? = nil,
+                          expectedSize: UInt64? = nil, onProgress: (UInt64) -> Void = { _ in }) throws {
+        try requireAdvertisedGetObject()
+        if let expectedSize {
+            guard expectedSize <= UInt64(Int64.max) else { throw MTPDeviceError.protocolRejected(0x2006) }
+            let capacity = try destination.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            guard let available = capacity.volumeAvailableCapacity, available >= 0 else {
+                throw MTPDeviceError.receiveDataFailed("Staging capacity unavailable")
+            }
+            guard UInt64(available) >= expectedSize + 64 * 1024 * 1024 else {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        try coordinator.perform(timeout: timeout) { scope in
+            let txID = try scope.allocateTransactionID()
+            let command = MTPCommandContainer(code: .getObject, transactionID: txID, parameters: [handle])
+            do {
+                try writeUSBData(command.serialise())
+                let header = try receiveDecoder.receiveToFile(read: { try self.readBulkInTransfer() },
+                    destination: destination, expectedDataLength: expectedSize, onHeader: { header in
+                        guard header.transactionID == txID,
+                              header.containerType == MTPContainerType.response.rawValue ||
+                              header.code == MTPOperationCode.getObject.rawValue else {
+                            throw MTPDeviceError.receiveDataFailed("GetObject data identity mismatch")
+                        }
+                    }, onProgress: onProgress)
+                if header.containerType == MTPContainerType.response.rawValue {
+                    let responseData = try Data(contentsOf: destination)
+                    var writer = MTPDataWriter()
+                    writer.writeUInt32(header.containerLength); writer.writeUInt16(header.containerType)
+                    writer.writeUInt16(header.code); writer.writeUInt32(header.transactionID)
+                    var bytes = writer.bytes; bytes.append(responseData)
+                    let response = try MTPResponseContainer.parse(from: bytes).get()
+                    try validate(response: response, transactionID: txID)
+                    throw MTPDeviceError.mtpTransferFailed(operationCode: MTPOperationCode.getObject.rawValue,
+                        containerType: header.containerType, transactionID: txID,
+                        responseCode: response.responseCode, declaredLength: header.containerLength,
+                        actualBytes: Int(header.containerLength), headerHex: header.headerHex)
+                }
+                guard header.containerType == MTPContainerType.data.rawValue else {
+                    throw MTPParseError.invalidContainerType(header.containerType)
+                }
+                let response = try readResponse(transactionID: txID)
+                try validate(response: response, transactionID: txID)
+                guard response.isOK else {
+                    throw MTPDeviceError.mtpTransferFailed(operationCode: MTPOperationCode.getObject.rawValue,
+                        containerType: MTPContainerType.response.rawValue, transactionID: txID,
+                        responseCode: response.responseCode, declaredLength: 12, actualBytes: 12,
+                        headerHex: "response_code=0x\(String(response.responseCode, radix: 16, uppercase: true))")
+                }
+                try scope.completeTransaction(txID)
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+                if receiveDecoder.isFailed { coordinator.fail(reason: "MTP receive framing failed") }
+                throw error
+            }
+        }
+    }
+
+    /// Stream GetObject payload chunks to a synchronous consumer. A blocked
+    /// consumer stops the next USB read, bounding memory and propagating
+    /// backpressure through the receive path.
+    public func getObject(handle: UInt32, timeout: TimeInterval? = nil,
+                          expectedSize: UInt64? = nil, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        try requireAdvertisedGetObject()
+        return try coordinator.perform(timeout: timeout) { scope in
+            let txID = try scope.allocateTransactionID()
+            let command = MTPCommandContainer(code: .getObject, transactionID: txID, parameters: [handle])
+            var dataPhase = false
+            var responsePayload = Data()
+            var received: UInt64 = 0
+            do {
+                try writeUSBData(command.serialise())
+                let header = try receiveDecoder.receive(read: { try self.readBulkInTransfer() },
+                    expectedDataLength: expectedSize, onHeader: { header in
+                        guard header.transactionID == txID,
+                              header.containerType == MTPContainerType.response.rawValue ||
+                              (header.containerType == MTPContainerType.data.rawValue &&
+                               header.code == MTPOperationCode.getObject.rawValue) else {
+                            throw MTPDeviceError.receiveDataFailed("GetObject stream identity mismatch")
+                        }
+                        dataPhase = header.containerType == MTPContainerType.data.rawValue
+                    }, onPayload: { chunk in
+                        if dataPhase {
+                            received += UInt64(chunk.count)
+                            try onChunk(chunk)
+                        } else {
+                            responsePayload.append(chunk) // MTP response parameters are capped at 20 bytes.
+                        }
+                    })
+                if header.containerType == MTPContainerType.response.rawValue {
+                    var writer = MTPDataWriter()
+                    writer.writeUInt32(header.containerLength); writer.writeUInt16(header.containerType)
+                    writer.writeUInt16(header.code); writer.writeUInt32(header.transactionID)
+                    var bytes = writer.bytes; bytes.append(responsePayload)
+                    let response = try MTPResponseContainer.parse(from: bytes).get()
+                    try validate(response: response, transactionID: txID)
+                    throw MTPDeviceError.mtpTransferFailed(operationCode: MTPOperationCode.getObject.rawValue,
+                        containerType: header.containerType, transactionID: txID,
+                        responseCode: response.responseCode, declaredLength: header.containerLength,
+                        actualBytes: Int(header.containerLength), headerHex: header.headerHex)
+                }
+                let response = try readResponse(transactionID: txID)
+                try validate(response: response, transactionID: txID)
+                guard response.isOK else {
+                    throw MTPDeviceError.mtpTransferFailed(operationCode: MTPOperationCode.getObject.rawValue,
+                        containerType: MTPContainerType.response.rawValue, transactionID: txID,
+                        responseCode: response.responseCode, declaredLength: 12, actualBytes: 12,
+                        headerHex: "response_code=0x\(String(response.responseCode, radix: 16, uppercase: true))")
+                }
+                try scope.completeTransaction(txID)
+                return received
+            } catch {
+                if receiveDecoder.isFailed { coordinator.fail(reason: "MTP receive framing failed") }
+                throw error
+            }
+        }
+    }
+
+    #if !MACDROID_READ_ONLY_RELEASE
     /// Send a file's metadata to Android, receive the assigned object handle, then upload raw bytes and verify the resulting metadata.
     public func uploadFile(
         at fileURL: URL,
@@ -442,6 +724,7 @@ public class MTPDevice {
         try scope.completeTransaction(txID)
         return response.parameters.first ?? 0
     }
+    #endif
     
     // MARK: - Private Helpers
     
@@ -450,7 +733,8 @@ public class MTPDevice {
         let container = MTPCommandContainer(code: code, transactionID: txID, parameters: parameters)
         print("MTP command opcode: 0x\(String(code.rawValue, radix: 16)), transaction ID: \(txID)")
         try writeUSBData(container.serialise())
-        let data = try readData(operationCode: code.rawValue, transactionID: txID)
+        let data = try readData(operationCode: code.rawValue, transactionID: txID,
+                                maximumContainerLength: 1_048_576)
         try scope.completeTransaction(txID)
         return data
     }
@@ -517,7 +801,8 @@ public class MTPDevice {
                                   transactionID: UInt32? = nil,
                                   responseOnly: Bool = false,
                                   maximumContainerLength: UInt32? = nil,
-                                  diagnostic: MTPStorageIDsDiagnosticRecorder? = nil) throws -> MTPReceivedContainer {
+                                  diagnostic: MTPStorageIDsDiagnosticRecorder? = nil,
+                                  diagnosticCap: Bool = false) throws -> MTPReceivedContainer {
         if receiveDecoder.isFailed {
             coordinator.fail(reason: "MTP receive framing failed")
             throw MTPFramingError.failed
@@ -529,6 +814,7 @@ public class MTPDevice {
                 return bytes
             }, onHeader: { header in
                 if let maximumContainerLength, header.containerLength > maximumContainerLength {
+                    if diagnosticCap { throw MTPDiscoveryContainerLimit.exceeded }
                     throw MTPParseError.malformed("Diagnostic response exceeds container byte cap")
                 }
                 if let transactionID, header.transactionID != transactionID {
@@ -557,7 +843,7 @@ public class MTPDevice {
         let received = try receiveContainer(transactionID: transactionID, responseOnly: true,
                                             diagnostic: diagnostic)
         diagnostic?.record(received)
-        if let label = logLabel {
+        if logsDiagnostics, let label = logLabel {
             print("\(label) response header: \(received.header.headerHex)")
         }
         return try received.responseContainer()
@@ -565,12 +851,13 @@ public class MTPDevice {
 
     private func readData(operationCode: UInt16, transactionID: UInt32,
                           maximumContainerLength: UInt32? = nil,
-                          diagnostic: MTPStorageIDsDiagnosticRecorder? = nil) throws -> MTPDataContainer {
+                          diagnostic: MTPStorageIDsDiagnosticRecorder? = nil,
+                          diagnosticCap: Bool = false) throws -> MTPDataContainer {
         let received = try receiveContainer(operationCode: operationCode, transactionID: transactionID,
                                             maximumContainerLength: maximumContainerLength,
-                                            diagnostic: diagnostic)
+                                            diagnostic: diagnostic, diagnosticCap: diagnosticCap)
         diagnostic?.record(received)
-        print("MTP received container header: \(received.header.headerHex); payload bytes: \(received.payload.count)")
+        if logsDiagnostics { print("MTP received container header: \(received.header.headerHex); payload bytes: \(received.payload.count)") }
         if received.header.containerType == MTPContainerType.response.rawValue {
             let response = try received.responseContainer()
             try validate(response: response, transactionID: transactionID)
@@ -593,4 +880,44 @@ public class MTPDevice {
         }
         return data
     }
+}
+
+
+enum MTPDiscoveryContainerLimit: Error {
+    case exceeded
+}
+
+extension MTPDevice {
+    // Use the browser's existing transaction coordinator and receive decoder.
+    func discoveryMetadata(_ operation: MTPOperationCode, _ parameters: [UInt32] = []) throws -> Data {
+        let cap: UInt32
+        switch operation {
+        case .getStorageIDs: cap = 80
+        case .getStorageInfo, .getObjectInfo: cap = 4096
+        case .getDeviceInfo: cap = 16384
+        case .getObjectHandles: cap = 1040
+        default: throw MTPParseError.malformed("Not a discovery metadata operation")
+        }
+        return try rootMetadataCommand(operation, parameters: parameters, maximumContainerLength: cap,
+                                       diagnosticCap: true)
+    }
+
+    func discoveryDeviceInfo() throws -> MTPDeviceInfo {
+        let info = try MTPDeviceInfo.parse(from: discoveryMetadata(.getDeviceInfo))
+        advertisedOperations = Set(info.operationsSupported)
+        return info
+    }
+
+    func reconcileDelete(handle: UInt32) throws {
+        guard handle != 0, handle != .max else { throw MTPParseError.malformed("invalid cleanup handle") }
+        try coordinator.perform { scope in
+            let id = try scope.allocateTransactionID()
+            try writeUSBData(MTPCommandContainer(code: .deleteObject, transactionID: id, parameters: [handle, 0]).serialise())
+            let response = try readResponse(transactionID: id)
+            try validate(response: response, transactionID: id)
+            try scope.completeTransaction(id)
+            guard response.isOK else { throw MTPDeviceError.protocolRejected(response.responseCode) }
+        }
+    }
+
 }

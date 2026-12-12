@@ -1,5 +1,5 @@
-# Mountora security policy
+# Security reports
 
-The current public beta is [v0.1.0-beta.1](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.1), shown in the app as Mountora 0.2 (build 3).
+Email [cordlark@gmail.com](mailto:cordlark@gmail.com) privately with the Mountora version and a short, redacted description. Keep raw logs, credentials, device identifiers and private files out of the report.
 
-Report suspected vulnerabilities privately to [cordlark@gmail.com](mailto:cordlark@gmail.com). Include the affected version, expected and observed behavior, and impact. Redact credentials, device identifiers, private paths and raw logs. Keep vulnerability details out of public GitHub Issues.
+Report suspected data loss, unexpected device writes, authentication failures and security vulnerabilities before public disclosure. Include minimal synthetic reproduction steps, impact and affected versions. Do not send a real file or run destructive tests. Retain originals and stop transfers after any integrity mismatch. For an uncertain upload, eject and reconnect before launching another MTP client.

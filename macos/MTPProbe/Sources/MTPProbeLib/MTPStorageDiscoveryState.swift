@@ -5,7 +5,7 @@ public enum MTPStorageDiscoveryState: String, Codable {
     public var message: String {
         switch self {
         case .available: return "Storage is available."
-        case .emptySuccess: return "The phone reported no available storage."
+        case .emptySuccess: return "The phone reported no available storage. Unlock your phone, allow data access if prompted, and select File Transfer / Android Auto."
         case .deviceUnavailable: return "No matching Samsung device or eligible interface is available."
         case .transportFailure: return "Storage discovery failed; diagnostic error details are available."
         case .disconnected: return "The MTP session is no longer valid."

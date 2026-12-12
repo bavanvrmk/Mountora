@@ -9,13 +9,22 @@ public enum MTPOperationCode: UInt16 {
     case getDeviceInfo      = 0x1001
     case openSession        = 0x1002
     case closeSession       = 0x1003
+    case getDevicePropValue = 0x1015
     case getStorageIDs      = 0x1004
     case getStorageInfo     = 0x1005
     case sendObjectInfo     = 0x100C
     case getObjectHandles   = 0x1007
     case getObjectInfo      = 0x1008
     case getObject          = 0x1009
+    case deleteObject       = 0x100B
+    case getObjectPropValue = 0x9803
+    case getPartialObject = 0x101B
+    case getPartialObject64 = 0x95C1
     case sendObject         = 0x100D
+}
+
+public enum MTPDevicePropertyCode: UInt16 {
+    case deviceFriendlyName = 0xD402
 }
 
 // MARK: - MTP Response Codes (RC)

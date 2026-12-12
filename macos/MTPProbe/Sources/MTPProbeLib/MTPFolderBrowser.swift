@@ -3,6 +3,12 @@ import Foundation
 /// Injectable session facade; the production adapter delegates all wire work to MTPDevice.
 public protocol MTPBrowserSession: AnyObject {
     var disconnected: Bool { get }
+    func object(_ handle: UInt32, expectedSize: UInt64, to destination: URL, onProgress: (UInt64) -> Void) throws
+    var supportsPartial64: Bool { get }
+    var supportsPartial32: Bool { get }
+    func object(_ handle: UInt32, expectedSize: UInt64, onChunk: (Data) throws -> Void) throws -> UInt64
+    func partialObject(_ handle: UInt32, offset: UInt64, count: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64
+    var usbResourceCleanupCompleted: Bool? { get }
     func open() throws
     func close() throws
     func shutdown()
@@ -10,12 +16,58 @@ public protocol MTPBrowserSession: AnyObject {
     func storageInfo(_ id: UInt32) throws -> MTPStorageInfo
     func handles(storage: UInt32, parent: UInt32?) throws -> [UInt32]
     func info(_ handle: UInt32) throws -> MTPObjectInfo
+    func object(_ handle: UInt32) throws -> Data
+    func object(_ handle: UInt32, to destination: URL) throws
+    func object(_ handle: UInt32, to destination: URL, onProgress: (UInt64) -> Void) throws
+    func object(_ handle: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64
 }
-public extension MTPBrowserSession { var disconnected: Bool { false } }
+public extension MTPBrowserSession {
+    func object(_ handle: UInt32, expectedSize: UInt64, to destination: URL, onProgress: (UInt64) -> Void) throws {
+        try object(handle, to: destination, onProgress: onProgress)
+    }
+    var supportsPartial64: Bool { false }
+    var supportsPartial32: Bool { false }
+    func object(_ handle: UInt32, expectedSize: UInt64, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        try object(handle, onChunk: onChunk)
+    }
+    func partialObject(_ handle: UInt32, offset: UInt64, count: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        throw MTPDeviceError.protocolRejected(MTPResponseCode.operationNotSupported.rawValue)
+    }
+    var disconnected: Bool { false }
+    var usbResourceCleanupCompleted: Bool? { nil }
+    func object(_ handle: UInt32, to destination: URL) throws {
+        try object(handle).write(to: destination, options: .atomic)
+    }
+    func object(_ handle: UInt32, to destination: URL, onProgress: (UInt64) -> Void) throws {
+        try object(handle, to: destination)
+    }
+    func object(_ handle: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        let data = try object(handle)
+        for start in stride(from: 0, to: data.count, by: 65_536) {
+            try onChunk(data.subdata(in: start..<min(data.count, start + 65_536)))
+        }
+        return UInt64(data.count)
+    }
+}
 public final class MTPDeviceBrowserSession: MTPBrowserSession {
     private let device: MTPDevice
     public init(device: MTPDevice) { self.device = device }
     public var disconnected: Bool { device.isDisconnected }
+    public func object(_ handle: UInt32, expectedSize: UInt64, to destination: URL, onProgress: (UInt64) -> Void) throws {
+        guard expectedSize <= UInt64(Int64.max) else { throw MTPDeviceError.protocolRejected(0x2006) }
+        try device.getObject(handle: handle, to: destination, expectedSize: expectedSize, onProgress: onProgress)
+    }
+    public var supportsPartial64: Bool { device.supportsPartial64 }
+    public var supportsPartial32: Bool { device.supportsPartial32 }
+    public func object(_ handle: UInt32, expectedSize: UInt64, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        try device.getObject(handle: handle, expectedSize: expectedSize, onChunk: onChunk)
+    }
+    public func partialObject(_ handle: UInt32, offset: UInt64, count: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        try device.getPartialObject(handle: handle, offset: offset, count: count, onChunk: onChunk)
+    }
+#if canImport(IOUSBHost)
+    public var usbResourceCleanupCompleted: Bool? { device.usbResourceCleanupCompleted }
+#endif
     public func open() throws { try device.openSession() }
     public func close() throws { try device.closeSession() }
     public func shutdown() { device.shutdown() }
@@ -23,6 +75,14 @@ public final class MTPDeviceBrowserSession: MTPBrowserSession {
     public func storageInfo(_ id: UInt32) throws -> MTPStorageInfo { try device.getBrowserStorageInfo(id) }
     public func handles(storage: UInt32, parent: UInt32?) throws -> [UInt32] { try device.getBrowserHandles(storage: storage, parent: parent) }
     public func info(_ handle: UInt32) throws -> MTPObjectInfo { try device.getBrowserInfo(handle) }
+    public func object(_ handle: UInt32) throws -> Data { try device.getObject(handle: handle) }
+    public func object(_ handle: UInt32, to destination: URL) throws { try device.getObject(handle: handle, to: destination) }
+    public func object(_ handle: UInt32, to destination: URL, onProgress: (UInt64) -> Void) throws {
+        try device.getObject(handle: handle, to: destination, onProgress: onProgress)
+    }
+    public func object(_ handle: UInt32, onChunk: (Data) throws -> Void) throws -> UInt64 {
+        try device.getObject(handle: handle, onChunk: onChunk)
+    }
 }
 
 /// Synchronous, serialized metadata API. Call on a worker queue, read snapshots on any queue.
@@ -250,6 +310,32 @@ public final class MTPFolderBrowser {
             try self.load(Location(generation: t.generation, storage: storage.id, handle: nil), t)
         }
     }
+    /// Re-enter a directory already discovered through complete parent listings.
+    /// The service validates the same route before calling this method. Loading
+    /// only the destination avoids repeating every ancestor's MTP enumeration.
+    @discardableResult public func enter(_ storage: Storage, path identities: [Identity]) throws -> Snapshot {
+        try operation { t in
+            let destination: Location = try self.locked {
+                guard storage.generation == t.generation,
+                      self.view.storages.contains(where: { $0.id == storage.id }),
+                      identities.count <= 128 else { throw Failure.invalidStorage }
+                var parent: UInt32 = 0
+                var ancestors: [Location] = []
+                for identity in identities {
+                    guard identity.generation == t.generation, identity.storage == storage.id,
+                          let entry = self.known[identity], entry.directory,
+                          entry.parent == parent else { throw Failure.staleIdentity }
+                    ancestors.append(Location(generation: t.generation, storage: storage.id,
+                                              handle: parent == 0 ? nil : parent))
+                    parent = identity.handle
+                }
+                self.path = ancestors
+                return Location(generation: t.generation, storage: storage.id,
+                                handle: parent == 0 ? nil : parent)
+            }
+            try self.load(destination, t)
+        }
+    }
     @discardableResult public func open(_ id: Identity) throws -> Snapshot {
         try operation { t in
             let location: Location = try self.locked {
@@ -262,6 +348,95 @@ public final class MTPFolderBrowser {
             }
             try self.load(location, t)
         }
+    }
+    /// Read one already enumerated regular file from the same active MTP session.
+    /// The object must still match the current generation and its advertised size.
+    public func readObject(_ id: Identity) throws -> Data {
+        guard work.try() else { throw Failure.busy }; defer { work.unlock() }
+        let t: Ticket = try locked {
+            guard opened, let session, id.generation == view.generation,
+                  let entry = known[id], !entry.directory, entry.size != nil else { throw Failure.staleIdentity }
+            return Ticket(generation: view.generation, revision: revision, session: session)
+        }
+        let expected = locked { known[id]?.size }
+        guard let expected else { throw Failure.staleIdentity }
+        // This compatibility Data API has no 64-bit framing contract. The
+        // expected-size stream/file APIs below are the large-object routes.
+        guard expected <= MTPLargeObject.ordinaryPayloadMaximum else {
+            throw MTPDeviceError.protocolRejected(MTPResponseCode.operationNotSupported.rawValue)
+        }
+        let bytes = try t.session.object(id.handle)
+        try check(t)
+        guard UInt64(bytes.count) == expected else { throw Failure.invalidMetadata }
+        return bytes
+    }
+    /// Download a validated regular object directly to a file without
+    /// materializing its contents in Swift Data.
+    public func readObject(_ id: Identity, to destination: URL,
+                           onProgress: (UInt64) -> Void = { _ in }) throws {
+        guard work.try() else { throw Failure.busy }; defer { work.unlock() }
+        let t: Ticket = try locked {
+            guard opened, let session, id.generation == view.generation,
+                  let entry = known[id], !entry.directory, entry.size != nil else { throw Failure.staleIdentity }
+            return Ticket(generation: view.generation, revision: revision, session: session)
+        }
+        let expected = try locked { () throws -> UInt64 in
+            guard let size = known[id]?.size else { throw Failure.staleIdentity }
+            return size
+        }
+        do {
+            try t.session.object(id.handle, expectedSize: expected, to: destination, onProgress: onProgress)
+            try check(t)
+            let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
+            guard let actual = attributes[.size] as? NSNumber, actual.uint64Value == expected else {
+                try? FileManager.default.removeItem(at: destination)
+                throw Failure.invalidMetadata
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+    }
+    /// Stream one validated MTP object to a synchronous sink. The sink's
+    /// blocking writes propagate backpressure to the USB receive loop.
+    public func streamObject(_ id: Identity, expectedSize: UInt64, offset: UInt64 = 0, count: UInt64? = nil,
+                             onChunk: (Data) throws -> Void) throws -> UInt64 {
+        guard work.try() else { throw Failure.busy }; defer { work.unlock() }
+        let t: Ticket = try locked {
+            guard opened, let session, id.generation == view.generation,
+                  let entry = known[id], !entry.directory, entry.size == expectedSize else {
+                throw Failure.staleIdentity
+            }
+            return Ticket(generation: view.generation, revision: revision, session: session)
+        }
+        let length = count ?? expectedSize
+        guard offset <= expectedSize, length <= expectedSize-offset else { throw Failure.invalidMetadata }
+        let ranged = offset != 0 || length != expectedSize
+        let partial = t.session.supportsPartial64 || (t.session.supportsPartial32 && expectedSize <= UInt64(UInt32.max))
+        guard !ranged || partial else { throw MTPDeviceError.protocolRejected(MTPResponseCode.operationNotSupported.rawValue) }
+        var received: UInt64 = 0
+        let consume: (Data) throws -> Void = { chunk in
+            try self.check(t)
+            guard !chunk.isEmpty, chunk.count <= 65_536,
+                  received <= length, UInt64(chunk.count) <= length-received else { throw Failure.invalidMetadata }
+            try onChunk(chunk)
+            received += UInt64(chunk.count)
+        }
+        if partial && (ranged || expectedSize > MTPLargeObject.ordinaryPayloadMaximum) {
+            while received < length {
+                try check(t)
+                let amount = UInt32(min(UInt64(MTPLargeObject.partialChunkSize), length-received))
+                let before = received
+                let reported = try t.session.partialObject(id.handle, offset: offset+received, count: amount, onChunk: consume)
+                guard reported == UInt64(amount), received-before == UInt64(amount) else { throw Failure.invalidMetadata }
+            }
+        } else {
+            let reported = try t.session.object(id.handle, expectedSize: expectedSize, onChunk: consume)
+            guard reported == length else { throw Failure.invalidMetadata }
+        }
+        try check(t)
+        guard received == length else { throw Failure.invalidMetadata }
+        return received
     }
     @discardableResult public func back() throws -> Snapshot {
         try operation { t in
@@ -301,7 +476,7 @@ public final class MTPFolderBrowser {
                   bytes <= 1024, !info.filename.unicodeScalars.contains(where: {CharacterSet.controlCharacters.contains($0)}) else { throw Failure.invalidMetadata }
             let id = Identity(generation: t.generation, storage: location.storage, handle: handle)
             let entry = Entry(id: id, parent: info.parentObject, name: info.filename, directory: info.isDirectory,
-                              format: info.objectFormat, size: info.isDirectory || info.objectCompressedSize == 0xFFFFFFFF ? nil : UInt64(info.objectCompressedSize))
+                              format: info.objectFormat, size: info.resolvedSize)
             try locked {
                 try checkLocked(t)
                 if let prior = known[id], prior.parent != entry.parent { throw Failure.invalidMetadata }

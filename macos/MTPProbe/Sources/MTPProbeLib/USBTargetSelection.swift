@@ -53,18 +53,38 @@ public enum USBTargetSelection {
         return n.intValue
     }
     public static func select(devices: [Device], interfaces: [Interface]) throws -> Selection {
-        guard Set(devices.map(\.id)).count == devices.count,
-              Set(interfaces.map(\.id)).count == interfaces.count else { throw Rejection.malformedDescriptor }
+        try validateInventory(devices, interfaces)
         let targets = devices.filter { $0.vendor == 0x04E8 && $0.product == 0x6860 }
         guard !targets.isEmpty else { throw Rejection.noTarget }
         guard targets.count == 1 else { throw Rejection.multipleTargets }
-        let target = targets[0]
+        let interface = try uniqueImageInterface(interfaces)
+        guard interface.deviceID == targets[0].id else { throw Rejection.competingInterface }
+        return try validate(interface, parent: targets[0])
+    }
+
+    /// Production discovers a single standard interface and binds it to its
+    /// actual registry parent. The worker still verifies MTP before mounting.
+    public static func selectPersonal(devices: [Device], interfaces: [Interface]) throws -> Selection {
+        try validateInventory(devices, interfaces)
+        let interface = try uniqueImageInterface(interfaces)
+        guard let parent = devices.first(where: { $0.id == interface.deviceID }) else { throw Rejection.noTarget }
+        return try validate(interface, parent: parent)
+    }
+
+    private static func validateInventory(_ devices: [Device], _ interfaces: [Interface]) throws {
+        guard Set(devices.map(\.id)).count == devices.count,
+              Set(interfaces.map(\.id)).count == interfaces.count else { throw Rejection.malformedDescriptor }
+    }
+
+    private static func uniqueImageInterface(_ interfaces: [Interface]) throws -> Interface {
         // The registry adapter supplies all image-class interfaces, including
         // competing PTP devices. No enumeration order or fallback is accepted.
         guard !interfaces.isEmpty else { throw Rejection.noInterface }
         guard interfaces.count == 1 else { throw Rejection.competingInterface }
-        let interface = interfaces[0]
-        guard interface.deviceID == target.id else { throw Rejection.competingInterface }
+        return interfaces[0]
+    }
+
+    private static func validate(_ interface: Interface, parent target: Device) throws -> Selection {
         guard interface.interfaceClass == 6, interface.subclass == 1, interface.protocolCode == 1 else {
             throw Rejection.unexpectedDescriptor
         }
@@ -73,6 +93,10 @@ public enum USBTargetSelection {
             throw Rejection.identityChanged
         }
         return Selection(deviceID: target.id, interfaceID: interface.id, interfaceNumber: interface.number)
+    }
+    /// An agent-owned worker may only open the device instance that triggered its launch.
+    public static func requireDeviceID(_ actual: UInt64, expected: UInt64) throws {
+        guard actual != 0, expected != 0, actual == expected else { throw Rejection.identityChanged }
     }
     /// The opening callback is never reached for missing, changed or ambiguous identity.
     public static func withSelection<T>(devices: [Device], interfaces: [Interface],

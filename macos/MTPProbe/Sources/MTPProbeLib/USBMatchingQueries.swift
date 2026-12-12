@@ -19,7 +19,7 @@ public enum USBMatchingQueries {
         // Live comparison found the same registered interface by class and ID,
         // and with IOPropertyMatch, but not with the host helper's top-level
         // bInterfaceClass criterion. Use generic registry-property matching.
-        // Selection still enforces 04E8:6860, 06/01/01, uniqueness and parent ID.
+        // Selection still enforces 06/01/01, uniqueness and parent ID.
         let dictionary = query as NSMutableDictionary
         dictionary[kIOPropertyMatchKey] = ["bInterfaceClass": NSNumber(value: 6)]
         return query

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum MTPFramingError: Error, CustomStringConvertible {
     case failed
@@ -48,6 +49,7 @@ public final class MTPReceiveDecoder {
 
     @discardableResult
     public func receive(read: () throws -> Data?,
+                        expectedDataLength: UInt64? = nil,
                         onHeader: (MTPContainerHeader) throws -> Void = { _ in },
                         onPayload: (Data) throws -> Void) throws -> MTPContainerHeader {
         guard !isFailed else { throw MTPFramingError.failed }
@@ -78,13 +80,13 @@ public final class MTPReceiveDecoder {
             default: throw MTPParseError.invalidContainerType(header.containerType)
             }
             try onHeader(header) // Validate expected opcode/transaction before payload I/O.
-            var remaining = length - 12
+            var remaining = try MTPLargeObject.payloadLength(header: header, expected: expectedDataLength)
             while remaining > 0 {
                 var noZLP = false
-                try refill(read: read, remaining: remaining, allowZLP: &noZLP)
-                let count = min(remaining, unreadByteCount)
-                try onPayload(take(count))
-                remaining -= count
+                try refill(read: read, remaining: Int(min(remaining, UInt64(Int.max))), allowZLP: &noZLP)
+                let count = Int(min(remaining, UInt64(unreadByteCount)))
+                try autoreleasepool { try onPayload(take(count)) }
+                remaining -= UInt64(count)
             }
             // Some USB reads expose the data-phase short-packet terminator
             // separately. Accept at most one ZLP at this exact boundary.
@@ -118,19 +120,22 @@ public final class MTPReceiveDecoder {
     private func take(_ count: Int) -> Data {
         let start = pending.index(pending.startIndex, offsetBy: offset)
         let end = pending.index(start, offsetBy: count)
+        // Keeping the original zero-based Data avoids copying full payload reads.
+        let wholeRead = offset == 0 && count == pending.count && pending.startIndex == 0
         offset += count // count <= unreadByteCount, so this cannot overflow.
+        if wholeRead { return pending }
         return pending.subdata(in: start..<end)
     }
 
-    /// Compatibility path for existing Data-returning APIs. Data containers are
-    /// spooled, then mapped read-only; no allocation based on their declared size.
-    /// Disk usage grows only with received bytes. Partial spools are removed on
-    /// failure. The mapping retains the unlinked file until the Data is released.
+    /// Compatibility path for existing Data-returning APIs. Small metadata
+    /// stays in memory within a fixed cap. Larger containers are spooled,
+    /// then mapped read-only. Partial spools are removed on failure.
     public func receiveStored(read: () throws -> Data?,
                               onHeader: (MTPContainerHeader) throws -> Void = { _ in }) throws -> MTPReceivedContainer {
         var directory: URL?
         var file: URL?
         var handle: FileHandle?
+        let inlinePayloadLimit: UInt32 = 4 * 1024
         var smallPayload = Data()
         defer {
             try? handle?.close()
@@ -139,7 +144,7 @@ public final class MTPReceiveDecoder {
         do {
             let header = try receive(read: read, onHeader: { header in
                 try onHeader(header)
-                if header.containerType == MTPContainerType.data.rawValue && header.containerLength > 12 {
+                if header.containerType == MTPContainerType.data.rawValue && header.containerLength - 12 > inlinePayloadLimit {
                     let root = FileManager.default.temporaryDirectory.appendingPathComponent("mtp-receive-\(UUID().uuidString)", isDirectory: true)
                     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                             attributes: [.posixPermissions: 0o700])
@@ -154,13 +159,45 @@ public final class MTPReceiveDecoder {
                 }
             }, onPayload: { chunk in
                 if let handle { try handle.write(contentsOf: chunk) }
-                else { smallPayload.append(chunk) } // At most 20 response bytes.
+                else { smallPayload.append(chunk) }
             })
             try handle?.close()
             handle = nil
             let payload = try file.map { try Data(contentsOf: $0, options: .alwaysMapped) } ?? smallPayload
             return MTPReceivedContainer(header: header, payload: payload)
         } catch {
+            invalidate()
+            throw error
+        }
+    }
+
+    /// Receive a data container directly to a caller-owned private file. The
+    /// decoder retains only its bounded USB read buffer; the file is removed
+    /// if framing or disk I/O fails.
+    public func receiveToFile(read: () throws -> Data?, destination: URL,
+                              expectedDataLength: UInt64? = nil, onHeader: (MTPContainerHeader) throws -> Void = { _ in },
+                              onProgress: (UInt64) -> Void = { _ in }) throws -> MTPContainerHeader {
+        let fd = destination.path.withCString { open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600)) }
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            var receivedBytes: UInt64 = 0
+            let header = try receive(read: read, expectedDataLength: expectedDataLength, onHeader: { value in
+                guard value.containerType == MTPContainerType.data.rawValue ||
+                      value.containerType == MTPContainerType.response.rawValue else {
+                    throw MTPParseError.invalidContainerType(value.containerType)
+                }
+                try onHeader(value)
+            }, onPayload: {
+                try handle.write(contentsOf: $0)
+                receivedBytes += UInt64($0.count)
+                onProgress(receivedBytes)
+            })
+            try handle.close()
+            return header
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: destination)
             invalidate()
             throw error
         }
