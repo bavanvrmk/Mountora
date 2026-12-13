@@ -1068,9 +1068,20 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
         try worker.run()
         let output = replies.fileHandleForReading
+        #if PERSONAL_USE
+        var random = SystemRandomNumberGenerator()
+        let password = (0..<24).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &random)) }.joined()
+        struct StartupAddress: Decodable { let port: Int; let host: String? }
+        #endif
         var owned: FinderVolume?
         do {
-            let endpoint = try JSONDecoder().decode(FinderEndpoint.self, from: line(output, timeout: personal ? 15 : 5))
+            #if PERSONAL_USE
+            try commands.fileHandleForWriting.write(contentsOf: Data((password + "\n").utf8))
+            let address = try JSONDecoder().decode(StartupAddress.self, from: line(output, timeout: 15))
+            let endpoint = FinderEndpoint(port: address.port, password: password, host: address.host)
+            #else
+            let endpoint = try JSONDecoder().decode(FinderEndpoint.self, from: line(output, timeout: 5))
+            #endif
             owned = try FinderVolume(endpoint)
             try owned!.mount()
             return (worker, commands.fileHandleForWriting, output, owned!)

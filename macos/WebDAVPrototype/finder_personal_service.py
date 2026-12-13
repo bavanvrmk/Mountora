@@ -1176,10 +1176,13 @@ def finder_location_host(device_name):
 
 
 def serve(worker, expected_interface=None, lease=None):
+    credential = sys.stdin.buffer.readline(50)
+    if not re.fullmatch(rb'[0-9a-f]{48}\n', credential):
+        raise Failure(503, 'invalid private startup credential')
+    password = credential[:-1].decode('ascii')
     diagnose('service', 'starting')
     with personal_device(worker, expected_interface, lease) as device:
         diagnose('service', 'agent_ready')
-        password = secrets.token_hex(24)
         auth = base64.b64encode(f'finder:{password}'.encode()).decode()
         host = finder_location_host(device_display_name(device.device_name))
         with PersonalUSBServer(device, authorization='Basic ' + auth, authority_host=host) as server:
@@ -1199,7 +1202,7 @@ def serve(worker, expected_interface=None, lease=None):
             storage_poll = Thread(target=device.poll_storage, args=(stop_storage,), daemon=True)
             storage_poll.start()
             try:
-                print(json.dumps(dict(port=server.server_address[1], password=password, host=host)), flush=True)
+                print(json.dumps(dict(port=server.server_address[1], host=host)), flush=True)
                 diagnose('webdav', 'loopback_ready')
                 while command := sys.stdin.buffer.readline(32):
                     if command == b'STATUS\n':
