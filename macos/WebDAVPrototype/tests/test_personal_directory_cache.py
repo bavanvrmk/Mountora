@@ -58,7 +58,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
     def rpc(self, device, method, **request):
         reply = dict(generation='fixture', revision=1, quarantined=False, status=200)
         if method == 'hello':
-            reply.update(rootHandle=ROOT, storage=1, personalStorage=True, deviceName='Android', writable=True, mock=False, sessionToken='a' * 48)
+            reply.update(rootHandle=ROOT, storage=1, personalStorage=True, deviceName='Android', writable=True, fixtureMutations=True, mock=False, sessionToken='a' * 48)
         elif method == 'list':
             parent = request['parent']
             self.dispatched.append(parent)
@@ -351,6 +351,28 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
             response.validate()
         self.assertEqual(self.propfind(path, depth='0').status, 207)
         self.assertEqual(self.dispatched, [ROOT, 50, ROOT, 50])
+
+    def test_personal_worker_refuses_existing_object_mutations_even_if_writable(self):
+        # The release worker never advertises the test-only capability.
+        self.device.fixture_mutations = False
+        headers = {'authorization': AUTH, 'host': self.handler.authority}
+        path = '/Phone/item-50/item-101'
+        with patch.object(GuardedUSBDevice, '_rpc') as rpc:
+            options = self.handler.handle(Request('OPTIONS', '/', headers))
+            self.assertEqual(options.status, 200)
+            for method in ('MOVE', 'DELETE'):
+                self.assertNotIn(method, options.headers['Allow'])
+                with self.assertRaises(Failure) as failure:
+                    self.device._rpc(method.lower(), parent=50, handle=101, destination=60)
+                self.assertEqual(failure.exception.status, 403)
+            for target in (None, '/Phone/item-50/renamed', '/Phone/item-60/item-102'):
+                for overwrite in ('T', 'F'):
+                    fields = dict(headers, overwrite=overwrite)
+                    if target:
+                        fields['destination'] = target
+                    request = Request('MOVE' if target else 'DELETE', path, fields)
+                    self.assertEqual(self.handler.handle(request).status, 403)
+            rpc.assert_not_called()
 
     def test_read_and_mutation_include_cached_identity(self):
         parent = self.device.children(self.phone).entries[0]

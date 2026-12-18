@@ -197,6 +197,9 @@ enum CandidateWriteWorker {
                     }
                     if let listing {
                         result["personalStorage"] = true
+                    #if PERSONAL_AGENT_TEST
+                    result["fixtureMutations"] = true
+                    #endif
                         result["directoryStream"] = true
                         result["binaryRead"] = true
                         if let linkRate { result["usbBitsPerSecond"] = linkRate }
@@ -247,6 +250,13 @@ enum CandidateWriteWorker {
                     guard !quarantined else { throw WriteFailure.unavailable }
                     if personal {
                         guard listing?.personalWritable == true else { throw WriteFailure.readOnly }
+                        #if !PERSONAL_AGENT_TEST
+                        // Handles and metadata are not commit-time preconditions.
+                        // Only the fixture executable can mutate existing objects.
+                        guard request.method == "put" || request.method == "mkdir" else {
+                            throw WriteFailure.readOnly
+                        }
+                        #endif
                         guard request.expected == nil else { throw WriteFailure.unsupported }
                     }
                     if disposableMTPUpload {
