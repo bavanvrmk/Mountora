@@ -197,7 +197,7 @@ enum CandidateWriteWorker {
                     }
                     if let listing {
                         result["personalStorage"] = true
-                    result["fixtureMutations"] = session.fixtureMutations
+                        result["fixtureMutations"] = session.fixtureMutations
                         result["directoryStream"] = true
                         result["binaryRead"] = true
                         if let linkRate { result["usbBitsPerSecond"] = linkRate }

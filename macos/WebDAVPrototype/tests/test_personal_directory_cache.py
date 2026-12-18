@@ -58,7 +58,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
     def rpc(self, device, method, **request):
         reply = dict(generation='fixture', revision=1, quarantined=False, status=200)
         if method == 'hello':
-            reply.update(rootHandle=ROOT, storage=1, personalStorage=True, deviceName='Android', writable=True, fixtureMutations=True, mock=False, sessionToken='a' * 48)
+            reply.update(rootHandle=ROOT, storage=1, personalStorage=True, deviceName='Android', writable=True, mock=False, sessionToken='a' * 48)
         elif method == 'list':
             parent = request['parent']
             self.dispatched.append(parent)
@@ -263,6 +263,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
         self.assertEqual(self.dispatched[-1], 50)
 
     def test_active_upload_lock_refresh_and_placeholder_outlive_the_first_lock_interval(self):
+        self.device.fixture_mutations = True
         path = '/Phone/item-50/movie.mkv'
         headers = {'authorization': AUTH, 'host': self.handler.authority}
         body = (b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope>'
@@ -354,7 +355,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
 
     def test_personal_worker_refuses_existing_object_mutations_even_if_writable(self):
         # The release worker never advertises the test-only capability.
-        self.device.fixture_mutations = False
+        self.assertFalse(self.device.fixture_mutations)
         headers = {'authorization': AUTH, 'host': self.handler.authority}
         path = '/Phone/item-50/item-101'
         with patch.object(GuardedUSBDevice, '_rpc') as rpc:
@@ -375,6 +376,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
             rpc.assert_not_called()
 
     def test_read_and_mutation_include_cached_identity(self):
+        self.device.fixture_mutations = True
         parent = self.device.children(self.phone).entries[0]
         item = self.device.children(parent).entries[0]
         with patch.object(GuardedUSBDevice, '_rpc', return_value={'data': b'eA=='}) as rpc:
@@ -386,6 +388,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
             self.assertEqual(rpc.call_args.kwargs['parentIdentity']['name'], parent.name)
 
     def test_overlapping_gets_share_read_access_but_block_native_mutations(self):
+        self.device.fixture_mutations = True
         parent = self.device.children(self.phone).entries[0]
         item = self.device.children(parent).entries[0]
         headers = {'authorization': AUTH, 'host': self.handler.authority}
@@ -549,6 +552,7 @@ class PersonalDirectoryCacheTests(unittest.TestCase):
             second.validate()
 
     def test_mutations_target_parents_and_moved_subtree(self):
+        self.device.fixture_mutations = True
         first, second = self.device.children(self.phone).entries
         self.device.children(first)
         self.device.children(second)
