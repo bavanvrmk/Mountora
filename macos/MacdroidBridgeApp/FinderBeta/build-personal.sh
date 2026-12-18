@@ -56,6 +56,10 @@ if [ "$mtp_trial" = 1 ]; then set -- "$@" -D MOUNTORA_MTP_UPLOAD_TRIAL; fi
 sh "$source/MTPProbe/WriteCandidate/build-personal.sh" "$resources/MacdroidBridgePersonalAgent" "$@"
 /usr/bin/codesign --force --sign - --timestamp=none "$resources/MacdroidBridgePersonalAgent"
 "$resources/MacdroidBridgePersonalAgent" --offline-check
+if [ "$mode" = mock ]; then
+    "$resources/MacdroidBridgePersonalAgent" --verify-open-session
+    "$resources/MacdroidBridgePersonalAgent" --verify-storage-readiness
+fi
 /usr/bin/swiftc -target arm64-apple-macosx26.0 -O -parse-as-library \
     "$source/MacdroidBridgeApp/FinderBeta/DAVRequestXML.swift" -o "$resources/MacdroidBridgeDAVRequestXML"
 /usr/bin/codesign --force --sign - --timestamp=none "$resources/MacdroidBridgeDAVRequestXML"
