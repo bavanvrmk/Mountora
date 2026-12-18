@@ -7,6 +7,7 @@ protocol SentinelUploadPermission: AnyObject {
 // An isolated MTP session. Implementations must bind I/O to the supplied generation,
 // consume complete containers within the given limit, and serialize session access.
 protocol WriteSession: AnyObject {
+    var fixtureMutations: Bool { get }
     var generation: UUID { get }
     var operations: Set<UInt16> { get }
     var endpointPacketSize: Int { get }
@@ -23,6 +24,8 @@ protocol WriteSession: AnyObject {
 }
 
 extension WriteSession {
+    var fixtureMutations: Bool { false }
+
     func storageWritable(_ storage: UInt32, uploadBytes: UInt64, generation: UUID) throws -> Bool {
         try storageWritable(storage, generation: generation)
     }
@@ -83,6 +86,14 @@ final class FramedWriteTransport: WriteTransport, AtomicReplacement, LargeUpload
 
     func command(_ code: WriteCommand, _ parameters: [UInt32], data: Data?,
                  generation: UUID) throws -> WriteReply {
+        // Also cover indirect callers such as failed-upload cleanup. No
+        // physical session may unlink a handle after a separate lookup.
+        switch code {
+        case .delete, .move, .setProperty:
+            guard session.fixtureMutations else { throw WriteFailure.readOnly }
+        case .sendInfo, .sendObject, .propertyDescriptor:
+            break
+        }
         guard code != .sendObject, data?.count ?? 0 <= 4096 else { throw WriteFailure.invalidInput }
         return try transaction(code, parameters, generation: generation) { transaction in
             if let data {

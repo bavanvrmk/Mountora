@@ -14,6 +14,7 @@ private struct MockObject {
 // This target only simulates USB. The disk-backed mode represents bounded
 // storage on the mock device and supports arbitrary file contents.
 final class MockUSBWriteSession: CandidateWorkerSession, AtomicReplacement, SentinelUploadPermission, UploadMetadataVerifier {
+    let fixtureMutations: Bool
     static let storage: UInt32 = 77
     static let root: UInt32 = 1
     private let mode: String
@@ -48,7 +49,9 @@ final class MockUSBWriteSession: CandidateWorkerSession, AtomicReplacement, Sent
     private(set) var aborts = 0
     private(set) var operationsSeen: [UInt16: Int] = [:]
 
-    init(mode: String, freeBytes: UInt64 = 100_000_000_000, loseUSBOnInterrupt: Bool = false) {
+    init(mode: String, freeBytes: UInt64 = 100_000_000_000, loseUSBOnInterrupt: Bool = false,
+         fixtureMutations: Bool = true) {
+        self.fixtureMutations = fixtureMutations
         self.mode = mode
         self.freeBytes = freeBytes
         self.loseUSBOnInterrupt = loseUSBOnInterrupt
