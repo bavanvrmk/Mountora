@@ -6,6 +6,10 @@ import SQLite3
 import os
 #endif
 
+enum PersonalOpenFailure: Error {
+    case sendTimeout, responseTimeout, sessionInUse
+}
+
 enum MTPDirectoryProperties {
     static let filename: UInt16 = 0xDC07
     static let filenamePayloadLimit = 11 * 1024 * 1024
@@ -177,9 +181,21 @@ final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, U
                   sessionToken: sessionToken, operationTimeout: operationTimeout, admit: admit)
         self.metadataOnly = metadataOnly
         self.disposableMTPUpload = disposableMTPUpload
+        var opened = false
         do {
             milestone("opening_session")
-            _ = try exchange(0x1002, [1], opens: true)
+            var submitted = false
+            do {
+                _ = try exchange(0x1002, [1], opens: true, submitted: {
+                    submitted = true
+                    milestone("open_session_submitted")
+                })
+            } catch WriteFailure.rejected(let code) where code == MTPResponseCode.sessionAlreadyOpen.rawValue {
+                throw PersonalOpenFailure.sessionInUse
+            } catch where MTPTransportErrorClassifier.isTimeout(error) {
+                throw submitted ? PersonalOpenFailure.responseTimeout : PersonalOpenFailure.sendTimeout
+            }
+            opened = true
             milestone("session_open")
             let deviceInfo = try exchange(0x1001, [], dataLimit: 16384)
             let info = try MTPDeviceInfo.parse(from: deviceInfo)
@@ -256,7 +272,9 @@ final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, U
                 }
             }
         } catch {
-            if canRecover(generation: generation) {
+            // A valid rejection settles the transaction but grants no ownership.
+            // Never close a different client's session after SessionAlreadyOpen.
+            if opened && canRecover(generation: generation) {
                 do {
                     try closeNormally()
                     milestone("failed_start_session_closed")
@@ -703,7 +721,7 @@ final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, U
     }
 
     private func exchange(_ code: UInt16, _ parameters: [UInt32], dataLimit: Int = 0,
-                          opens: Bool = false, responseCount: UInt32? = nil) throws -> Data {
+                          opens: Bool = false, responseCount: UInt32? = nil, submitted: () -> Void = {}) throws -> Data {
         let generation = self.generation
         let id = try allocate(generation, opens: opens)
         let response: MTPResponseContainer
@@ -716,6 +734,7 @@ final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, U
             writer.writeUInt32(id)
             for parameter in parameters { writer.writeUInt32(parameter) }
             try write(writer.bytes, generation: generation)
+            submitted()
             var reply = try receive(maximum: max(32, dataLimit), generation: generation,
                                     expectedCode: code, expectedTransaction: id)
             if dataLimit != 0, reply[reply.startIndex + 4] == 2 {
