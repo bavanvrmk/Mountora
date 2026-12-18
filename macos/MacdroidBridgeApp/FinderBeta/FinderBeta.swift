@@ -1555,6 +1555,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
         case 41: return "Android storage is not available. Keep the phone unlocked, select File Transfer and tap Allow if asked. If it stays unavailable, reconnect the cable."
             case 42: return "Android presented multiple or unrecognized storage volumes"
+            case 49: return "Sending the MTP session request timed out. Reconnect Android and choose Manual Retry."
+            case 50: return "Android did not answer the MTP session request. Reconnect and choose Manual Retry."
+            case 51: return "Android already has an MTP session. Close the other transfer app before retrying."
             case 48: return "Android listed storage but could not open it. Check Android storage, then reconnect."
             case 43: return "Connect a compatible Android device in File Transfer mode"
             case 45: return "Android is in use by another Mountora session. Eject that session, then retry."
