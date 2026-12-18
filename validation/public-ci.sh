@@ -12,7 +12,7 @@ trap 'rm -rf "$scratch"' EXIT
 )
 export MACDROIDBRIDGE_MOCK_USB_WORKER="$scratch/mock-usb-worker"
 export PYTHONPATH="$PWD/macos/WebDAVPrototype:$PWD/macos/WebDAVPrototype/tests"
-python3 -B -m unittest test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache test_download_integrity
+python3 -B -m unittest test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache
 python3 -B - <<'PY'
 import ast
 from pathlib import Path
@@ -20,6 +20,7 @@ for root in ("macos", "scripts", "validation"):
     for file in Path(root).rglob("*.py"):
         ast.parse(file.read_bytes(), filename=str(file))
 PY
+python3 -B -m unittest test_download_integrity
 finder=macos/MacdroidBridgeApp/FinderBeta
 installer=macos/InstallerPreview/Isolated
 /usr/bin/swiftc -typecheck -D PERSONAL_USE -D MOUNTORA_UPDATER -D MOUNTORA_INSTALL_INTERLOCK \
