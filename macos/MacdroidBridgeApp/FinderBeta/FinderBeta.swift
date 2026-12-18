@@ -1174,7 +1174,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.alertStyle = .critical
             alert.messageText = "Enable one experimental Standard MTP upload?"
             alert.informativeText = """
-            Use one disposable, nonempty .bin file up to 8 MiB with a fresh name made from Mountora-Upload- and 16 to 32 lowercase hexadecimal characters. Paste it into Phone → Download. Keep other apps and devices from writing there. Android MTP may overwrite a file created with the same name after Mountora checks. This makes the experiment unsuitable for personal files. Finder Stop may leave a partial copy. Inspect the exact destination after any interruption. Mountora leaves uncertain files in place. Deletion requires its own session.
+            Use one disposable, nonempty .bin file up to 8 MiB with a fresh name made from Mountora-Upload- and 16 to 32 lowercase hexadecimal characters. Paste it into Phone → Download. Keep other apps and devices from writing there. Android MTP may overwrite a file created with the same name after Mountora checks. This makes the experiment unsuitable for personal files. Finder Stop may leave a partial copy. Inspect the exact destination after any interruption. Mountora leaves uncertain files in place. Manage existing files on the phone.
             """
             alert.addButton(withTitle: "Keep Read-Only")
             alert.addButton(withTitle: "Enable This Session")
@@ -1214,7 +1214,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ? " Finder browses over MTP. The same phone’s authorized ADB connection performs the upload. If Finder cannot verify the exact MTP destination afterward, inspect the phone."
             : ""
         alert.informativeText = """
-        Use only disposable, nonempty .bin files up to 8 MiB named Mountora-Upload- followed by 16 to 32 lowercase hexadecimal characters. Copy directly into Phone → Download. Mountora creates a new filename exclusively and verifies the finished file by SHA-256. The file is visible while bytes arrive. Cancellation or disconnection can leave an incomplete file. Check the exact destination before taking any further action. The trial will not retry or remove that file. Deletion requires its own session.\(hybridGuidance)
+        Use only disposable, nonempty .bin files up to 8 MiB named Mountora-Upload- followed by 16 to 32 lowercase hexadecimal characters. Copy directly into Phone → Download. Mountora creates a new filename exclusively and verifies the finished file by SHA-256. The file is visible while bytes arrive. Cancellation or disconnection can leave an incomplete file. Check the exact destination before taking any further action. The trial will not retry or remove that file. Manage existing files on the phone.\(hybridGuidance)
         """
         alert.addButton(withTitle: "Keep Read-Only")
         alert.addButton(withTitle: "Enable This Session")

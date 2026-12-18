@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+python3 -B validation/test-conditional-mutations.py
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 (
