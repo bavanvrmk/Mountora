@@ -808,6 +808,12 @@ class PersonalUSBDevice(GuardedUSBDevice):
 class PersonalFinderFiles(OrdinaryFinderFiles):
     def stream_with_request_id(self, node, offset, count, cancel, request_id):
         mtp = super().stream_with_request_id(node, offset, count, cancel, request_id)
+        if self.device.fixture_mutations and node.name in ('fail-cp.bin', 'fail-rsync.bin'):
+            def interrupted():
+                for chunk in mtp:
+                    yield chunk
+                    raise Failure(502, 'offline interruption')
+            return interrupted()
         router = getattr(self.device, 'hybrid', None)
         if router is None or offset or count != node.size or not count:
             return mtp

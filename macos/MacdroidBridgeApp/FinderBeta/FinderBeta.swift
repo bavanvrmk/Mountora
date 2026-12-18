@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import OSLog
@@ -2216,6 +2217,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let data = Data((0..<813_921).map { UInt8(truncatingIfNeeded: $0 ^ ($0 >> 5)) })
                 try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
                 try data.write(to: input)
+                for name in ["ok-cp.bin", "fail-cp.bin", "ok-rsync.bin", "fail-rsync.bin"] {
+                    try data.write(to: folder.appendingPathComponent(name))
+                }
                 let secondData = Data([0x71, 0x81, 0xF3])
                 try secondData.write(to: folder.appendingPathComponent("Second file.bin"))
                 let renamed = nested.appendingPathComponent("Renamed file.bin")
@@ -2230,6 +2234,30 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let fresh = volume.mountpoint.appendingPathComponent("Phone").appendingPathComponent(String(folderName))
                 let moved = fresh.appendingPathComponent("Renamed file.bin")
                 let second = fresh.appendingPathComponent("Second file.bin")
+                // This instrumentation runs only on the integration branch
+                // against an isolated synthetic mount on a fresh macOS runner.
+                for tool in ["/bin/cp", "/usr/bin/rsync"] {
+                    for fault in [false, true] {
+                        let name = (fault ? "fail-" : "ok-") + URL(fileURLWithPath: tool).lastPathComponent + ".bin"
+                        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                        defer { try? FileManager.default.removeItem(at: output) }
+                        let client = Process()
+                        client.executableURL = URL(fileURLWithPath: tool)
+                        client.arguments = [fresh.appendingPathComponent(name).path, output.path]
+                        client.standardError = FileHandle.nullDevice
+                        try client.run()
+                        client.waitUntilExit()
+                        let saved = try? Data(contentsOf: output)
+                        let digestMatches = saved.map { SHA256.hash(data: $0) == SHA256.hash(data: data) } ?? false
+                        print("client=\(URL(fileURLWithPath: tool).lastPathComponent) injected=\(fault) exit=\(client.terminationStatus) saved=\(saved?.count ?? 0) source=\(data.count) sha256_equal=\(digestMatches)")
+                        guard fault ? client.terminationStatus != 0 :
+                            (client.terminationStatus == 0 && digestMatches && saved?.count == data.count)
+                        else { throw FinderBetaError.unexpectedVolume }
+                    }
+                }
+                for name in ["ok-cp.bin", "fail-cp.bin", "ok-rsync.bin", "fail-rsync.bin"] {
+                    try FileManager.default.removeItem(at: fresh.appendingPathComponent(name))
+                }
                 let copied = try Data(contentsOf: moved)
                 guard copied == data, try Data(contentsOf: second) == secondData else { throw FinderBetaError.unexpectedVolume }
                 try FileManager.default.removeItem(at: moved)

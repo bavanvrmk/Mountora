@@ -151,6 +151,8 @@ if [ "$mode" = metadata ]; then
     exit 0
 fi
 if [ "$mode" = mock ]; then
+    "$app/Contents/MacOS/MacdroidBridgeBeta" --offline-mount-check
+    "$app/Contents/MacOS/MacdroidBridgeBeta" --offline-automatic-lifecycle
     stem=Mountora-Mock
 else
     stem=Mountora-Beta
