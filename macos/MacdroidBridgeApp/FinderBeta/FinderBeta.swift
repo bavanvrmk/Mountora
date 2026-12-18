@@ -397,6 +397,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let status = NSMenuItem(title: "Synthetic session stopped", action: nil, keyEquivalent: "")
     private var storageMenuItems: [NSMenuItem] = []
     private var displayedStorage: [FinderBetaStatus.Storage]?
+    private let copyWarning = NSMenuItem(title: "Read interrupted · Verify the Mac copy before using it", action: nil, keyEquivalent: "")
     private let transfer = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var volume: FinderVolume?
     private var process: Process?
@@ -503,6 +504,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         status.isEnabled = false
         menu.addItem(status)
+        copyWarning.isEnabled = false
+        copyWarning.isHidden = true
+        menu.addItem(copyWarning)
         transfer.isEnabled = false
         transfer.isHidden = true
         menu.addItem(transfer)
@@ -907,6 +911,11 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if MOUNTORA_UPDATER
         if value.state == .uncertainWrite { unsettledUpdateSession = true }
         #endif
+        if value.downloadInterrupted == true {
+            copyWarning.isHidden = false
+            item?.button?.title = " ⚠︎"
+            item?.button?.toolTip = copyWarning.title
+        }
         sessionStatus = value
         sessionFailed = value.state != .ready
         if sessionFailed && guardedEndpoint == nil { retryAvailable = true }
@@ -1477,6 +1486,9 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self?.commands = input
                     self?.replies = result
                     self?.volume = mounted
+                    self?.copyWarning.isHidden = true
+                    self?.item?.button?.title = ""
+                    self?.item?.button?.toolTip = nil
                     self?.busy = false
                     #if PERSONAL_USE
                     self?.mountedInterface = expected

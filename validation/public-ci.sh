@@ -12,7 +12,7 @@ trap 'rm -rf "$scratch"' EXIT
 )
 export MACDROIDBRIDGE_MOCK_USB_WORKER="$scratch/mock-usb-worker"
 export PYTHONPATH="$PWD/macos/WebDAVPrototype:$PWD/macos/WebDAVPrototype/tests"
-python3 -B -m unittest test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache
+python3 -B -m unittest test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache test_download_integrity
 python3 -B - <<'PY'
 import ast
 from pathlib import Path

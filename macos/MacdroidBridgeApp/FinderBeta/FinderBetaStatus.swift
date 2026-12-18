@@ -14,6 +14,7 @@ struct FinderBetaStatus: Decodable {
     }
 
     let state: State
+    let downloadInterrupted: Bool?
     let sentToFinder: UInt64
     let uploadForwarded: UInt64?
     let uploadSize: UInt64?
@@ -57,6 +58,7 @@ struct FinderBetaStatus: Decodable {
 
     init(state: State) {
         self.state = state
+        downloadInterrupted = nil
         sentToFinder = 0
         uploadForwarded = nil
         uploadSize = nil
