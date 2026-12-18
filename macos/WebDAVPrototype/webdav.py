@@ -969,8 +969,12 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
         cancel.check()
         sink.flush()
         cancel.check()
-        if response.node and not handler.metadata.current(response.node): raise Failure(409, 'stale identity')
-        if response.validate: response.validate()
+        # Checked streams validate the source before releasing the complete body.
+        if body_stream is None:
+            if response.node and not handler.metadata.current(response.node):
+                raise Failure(409, 'stale identity')
+            if response.validate:
+                response.validate()
         result.complete = True
     except Exception as error:
         result.failure = error.reason if isinstance(error, Failure) else type(error).__name__
