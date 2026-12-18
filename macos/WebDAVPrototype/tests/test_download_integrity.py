@@ -19,10 +19,18 @@ class Wire(BytesIO):
 
 
 class DownloadIntegrity(unittest.TestCase):
-    def transfer(self, length, fault=None, offset=0):
+    def transfer(self, length, fault=None, offset=0, *, change_after_flush=False):
         node = Node(Identity('fixture', 'test', 1, 7), 'fixture', False, length + offset)
-        wire = Wire()
         valid = True
+
+        class TransferWire(Wire):
+            def flush(self):
+                nonlocal valid
+                super().flush()
+                if change_after_flush:
+                    valid = False
+
+        wire = TransferWire()
         block = bytes(range(256)) * (CHUNK // 256)
         expected = hashlib.sha256()
 
@@ -69,6 +77,11 @@ class DownloadIntegrity(unittest.TestCase):
         for length in (0, 1, CHUNK, CHUNK + 1, MAX_RESPONSE, MAX_RESPONSE + 1):
             with self.subTest(length=length):
                 self.transfer(length, offset=13 if length % 2 else 0)
+
+    def test_delivered_stream_survives_identity_change_after_flush(self):
+        for length in (0, CHUNK, MAX_RESPONSE + CHUNK):
+            with self.subTest(length=length):
+                self.transfer(length, change_after_flush=True)
 
     def test_no_success_headers_for_failed_bounded_reads(self):
         for fault in ('short', 'late', 'extra', 'changed'):
