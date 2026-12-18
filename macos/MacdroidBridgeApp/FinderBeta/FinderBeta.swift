@@ -358,6 +358,35 @@ struct FinderVolume {
         return stream
     }
 
+    // A busy WebDAV volume can outlive the USB worker. Recheck the
+    // mount's origin and fsid before every normal unmount. An unavailable
+    // table or a replacement mount never permits cleanup.
+    private func ownedMountPresent() throws -> Bool {
+        guard let table = Self.mounts() else { throw FinderBetaError.ejectFailed }
+        let matches = table.filter { targetsMountpoint($0.path) }
+        guard let entry = matches.first else { return false }
+        guard matches.count == 1, let expected = mountedID,
+              Self.matchesOrigin(entry.source, port: endpoint.port, host: endpoint.host),
+              entry.fs.f_fsid.val.0 == expected.val.0, entry.fs.f_fsid.val.1 == expected.val.1
+        else { throw FinderBetaError.ejectFailed }
+        return true
+    }
+
+    static func normalUnmount(present: () throws -> Bool, attempt: () -> Int32,
+                              pause: (TimeInterval) -> Void) throws {
+        // Run on the eject queue. Allow short-lived copy handles to drain,
+        // then leave the service alive for a later ordinary Finder eject.
+        for delay in [0.0, 0.25, 0.75] {
+            if delay > 0 { pause(delay) }
+            guard try present() else { return }
+            let error = attempt()
+            if error == 0 { return }
+            if error != EBUSY { break }
+        }
+        // Finder may have won the race with our last unmount.
+        if try present() { throw FinderBetaError.ejectFailed }
+    }
+
     mutating func eject() throws {
         if let opening {
             // A failed cancellation must not release the lease or let a
@@ -373,9 +402,9 @@ struct FinderVolume {
                 guard isMounted else { throw FinderBetaError.ejectFailed }
             }
         }
-        if isMounted {
-            guard unmount(mountpoint.path, 0) == 0 else { throw FinderBetaError.ejectFailed }
-        }
+        try Self.normalUnmount(present: ownedMountPresent, attempt: {
+            unmount(mountpoint.path, 0) == 0 ? 0 : errno
+        }, pause: { Thread.sleep(forTimeInterval: $0) })
         if let receipt {
             try Self.removeMountDirectory(mountpoint, directory: directory, record: receipt)
         } else {
@@ -445,6 +474,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var largeUploadTask: URLSessionUploadTask?
     private var sessionStatus = FinderBetaStatus(state: .closed)
     private var sessionFailed = false
+    private var awaitingFinderEject = false
     private let guardedEndpoint: FinderEndpoint?
     private let lease: FinderBetaExclusiveLease
     private var control = Data()
@@ -1068,7 +1098,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.scanningAttachment = false
                 guard self.connectionMode == .advanced, !self.sleeping, !self.quitPending else { return }
                 if let adb, answer?.status == 0, let key, key.count == 64 {
-                    if self.volume != nil, self.advancedTarget?.1 != key {
+                    if self.volume != nil, !self.awaitingFinderEject, self.advancedTarget?.1 != key {
                         self.updateStatus(FinderBetaStatus(state: .usbLost))
                         self.eject()
                     }
@@ -1077,6 +1107,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } else {
                     self.advancedTarget = nil
                     self.advancedAttempt = nil
+                    if self.awaitingFinderEject { return }
                     if self.volume != nil {
                         self.updateStatus(FinderBetaStatus(state: .usbLost))
                         self.eject()
@@ -1126,7 +1157,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 self.attachment.observe(snapshot, at: ProcessInfo.processInfo.systemUptime)
                 self.refreshActions()
-                if !self.busy, self.volume != nil, let mounted = self.mountedInterface {
+                if !self.busy, !self.awaitingFinderEject, self.volume != nil, let mounted = self.mountedInterface {
                     if case let .present(_, interface) = snapshot, interface != mounted {
                         self.updateStatus(FinderBetaStatus(state: .modeChanged))
                         self.eject()
@@ -1802,6 +1833,7 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return }
                     self.monitor?.invalidate()
                     self.monitor = nil
+                    self.awaitingFinderEject = false
                     self.commands = nil
                     self.replies = nil
                     self.process = nil
@@ -1838,7 +1870,14 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.busy = false
                     if !self.sessionFailed { self.updateStatus(FinderBetaStatus(state: .workerExited)) }
                     else { self.refreshActions() }
-                    self.status.title = "Eject incomplete · Finish copying and eject again"
+                    // An early disconnect or worker termination can call eject
+                    // before the normal monitor exists. Keep checking the mount
+                    // table even when status polling has stopped.
+                    if !current.awaitingOpeningCleanup {
+                        self.awaitingFinderEject = true
+                        self.monitorMount()
+                    }
+                    self.status.title = "Eject incomplete · Stop the copy and eject in Finder"
                     if self.quitPending {
                         self.quitPending = false
                         NSApplication.shared.reply(toApplicationShouldTerminate: false)
@@ -2034,6 +2073,43 @@ final class FinderBetaMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     #endif
 
     private static func run() throws {
+        #if PERSONAL_AGENT_TEST
+        if CommandLine.arguments == [CommandLine.arguments[0], "--offline-eject-check"] {
+            var attempts = 0
+            var pauses: [TimeInterval] = []
+            do {
+                try FinderVolume.normalUnmount(present: { true }, attempt: {
+                    attempts += 1
+                    return EBUSY
+                }, pause: { pauses.append($0) })
+                throw FinderBetaError.unexpectedVolume
+            } catch FinderBetaError.ejectFailed { }
+            guard attempts == 3, pauses == [0.25, 0.75] else { throw FinderBetaError.unexpectedVolume }
+            // A later Finder eject must allow cleanup without another syscall.
+            try FinderVolume.normalUnmount(present: { false }, attempt: {
+                attempts += 1
+                return EBUSY
+            }, pause: { _ in })
+            guard attempts == 3 else { throw FinderBetaError.unexpectedVolume }
+            attempts = 0
+            try FinderVolume.normalUnmount(present: { true }, attempt: {
+                attempts += 1
+                return attempts == 1 ? EBUSY : 0
+            }, pause: { _ in })
+            guard attempts == 2 else { throw FinderBetaError.unexpectedVolume }
+            attempts = 0
+            do {
+                try FinderVolume.normalUnmount(present: {
+                    if attempts > 0 { throw FinderBetaError.ejectFailed }
+                    return true
+                }, attempt: { attempts += 1; return EBUSY }, pause: { _ in })
+                throw FinderBetaError.unexpectedVolume
+            } catch FinderBetaError.ejectFailed { }
+            guard attempts == 1 else { throw FinderBetaError.unexpectedVolume }
+            print("PASS bounded busy retries, external eject and ownership recheck")
+            return
+        }
+        #endif
         #if MOUNTORA_UPDATER
         if CommandLine.arguments == [CommandLine.arguments[0], "--offline-updater-ui-check"] {
             try verifyUpdaterAlerts()

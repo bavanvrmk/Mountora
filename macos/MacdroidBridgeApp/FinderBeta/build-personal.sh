@@ -123,7 +123,10 @@ fi
     "$source/MacdroidBridgeApp/FinderBeta/PersonalAttachment.swift" \
     "$source/MTPProbe/Sources/MTPProbeLib/USBTargetSelection.swift" "$source/MTPProbe/Sources/MTPProbeLib/FinderUSBLease.swift" -framework NetFS     -o "$app/Contents/MacOS/MacdroidBridgeBeta"
 set --
-if [ "$mode" = mock ]; then set -- --offline-mock; fi
+if [ "$mode" = mock ]; then
+    "$app/Contents/MacOS/MacdroidBridgeBeta" --offline-eject-check
+    set -- --offline-mock
+fi
 if [ "$mode" = metadata ]; then set -- --metadata; fi
 if [ "$mode" = downloads ]; then set -- --downloads; fi
 if [ "$delete_trial" = 1 ]; then set -- "$@" --delete-trial; fi
