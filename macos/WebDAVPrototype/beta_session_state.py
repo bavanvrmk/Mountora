@@ -21,6 +21,7 @@ class BetaSessionState:
         self._reason = None
         self._upload = None
         self._sent = 0
+        self._download_interrupted = False
 
     def stop(self, reason):
         with self._lock:
@@ -51,13 +52,21 @@ class BetaSessionState:
             self._upload = None
 
     def record_delivery(self, delivery):
-        if delivery.status in (200, 206) and 0 < delivery.sent:
-            with self._lock:
+        with self._lock:
+            if delivery.status in (200, 206):
                 self._sent += delivery.sent
+            # A range can be cancelled by Finder during a normal preview.
+            # Keep source failures visible even if a later range succeeds.
+            if (not getattr(delivery, 'complete', True)
+                    and getattr(delivery, 'failure_category', None) != 'client_disconnect'
+                    and getattr(delivery, 'failure', None) != 'cancelled'):
+                self._download_interrupted = True
 
     def snapshot(self):
         with self._lock:
             status = {'state': self._reason or 'ready', 'sentToFinder': self._sent}
+            if self._download_interrupted:
+                status['downloadInterrupted'] = True
             if self._upload is not None:
                 status['uploadForwarded'], status['uploadSize'] = self._upload
             return status

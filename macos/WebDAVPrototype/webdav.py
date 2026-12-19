@@ -829,6 +829,41 @@ def valid_stream_chunk(chunk, limit):
             and 0 < chunk.nbytes <= limit)
 
 
+def checked_stream(source, count, cancel, validate):
+    """Finish source checks before a client can see Content-Length bytes.
+
+    Small GETs and ranges can fail before even sending success headers. For a
+    larger request, retain just the last fragment until EOF and final checks.
+    The loopback server admits at most four concurrent requests.
+    """
+    staged = bytearray(count) if 0 < count <= MAX_RESPONSE else None
+    tail = None
+    received = 0
+    for chunk in source:
+        cancel.check()
+        if not valid_stream_chunk(chunk, min(CHUNK, count - received)):
+            raise Failure(502, 'invalid streamed body chunk')
+        end = received + len(chunk)
+        if staged is not None:
+            staged[received:end] = chunk
+        elif end == count:
+            tail = bytes(chunk)
+        else:
+            yield chunk
+        received = end
+        del chunk
+    if received != count:
+        raise Failure(502, 'short streamed body')
+    cancel.check()
+    validate()
+    if staged is not None:
+        view = memoryview(staged)
+        for start in range(0, count, CHUNK):
+            yield view[start:start + CHUNK]
+    elif tail is not None:
+        yield tail
+
+
 def _send_unleased(handler, response, sink, cancel=None, close=False):
     """Blocking writes provide backpressure; content buffers are bounded by chunk size.
 
@@ -841,7 +876,7 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
     result.resource_kind = response.resource_kind
     result.directory_id = response.directory_id
     result.entry_count = response.entry_count
-    body_stream = None
+    source = body_stream = None
     streaming_content = bool(getattr(handler.content, 'supports_streaming', False)) and callable(
         getattr(handler.content, 'stream_with_request_id', None))
     def record_write(amount):
@@ -885,20 +920,17 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
             if not handler.metadata.current(response.node): raise Failure(409, 'stale identity')
             if not response.head:
                 if streaming_content:
-                    body_stream = handler.content.stream_with_request_id(
+                    source = handler.content.stream_with_request_id(
                         response.node,response.offset,response.count,cancel,response.request_id)
-                    if response.count == 0:
-                        try:
-                            unexpected = next(body_stream, None)
-                            if unexpected is not None: raise Failure(502,'unexpected empty-object bytes')
-                        finally:
-                            close=getattr(body_stream,'close',None)
-                            if callable(close): close()
-                        body_stream = None
-                    else:
-                        first = next(body_stream, None)
-                        if not valid_stream_chunk(first, min(CHUNK, response.count)):
-                            raise Failure(502, 'invalid first streamed chunk')
+
+                    def validate_source():
+                        if not handler.metadata.current(response.node):
+                            raise Failure(409, 'stale identity')
+                        if response.validate:
+                            response.validate()
+
+                    body_stream = checked_stream(source, response.count, cancel, validate_source)
+                    first = next(body_stream, b'')
                 else:
                     first = read(response.offset, min(CHUNK, response.count)) # zero-count validates exact empty EOF
         headers = {'Date': formatdate(usegmt=True), 'Server': 'MacdroidSynthetic/0.1',
@@ -916,14 +948,8 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
                     write_all(sink, first, cancel, on_write=record_write)
                     first = b''
                     for data in body_stream:
-                        if not valid_stream_chunk(data, CHUNK):
-                            raise Failure(502,'invalid streamed body chunk')
-                        if result.sent + len(data) > response.count:
-                            raise Failure(502,'streamed body exceeds Content-Length')
-                        write_all(sink,data,cancel,
-                            on_write=record_write)
-                        del data  # Release a streamed view before requesting the next window.
-                    if result.sent != response.count: raise Failure(502,'short streamed body')
+                        write_all(sink, data, cancel, on_write=record_write)
+                        del data
                 else:
                     data = first
                     del first
@@ -943,8 +969,12 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
         cancel.check()
         sink.flush()
         cancel.check()
-        if response.node and not handler.metadata.current(response.node): raise Failure(409, 'stale identity')
-        if response.validate: response.validate()
+        # Checked streams validate the source before releasing the complete body.
+        if body_stream is None:
+            if response.node and not handler.metadata.current(response.node):
+                raise Failure(409, 'stale identity')
+            if response.validate:
+                response.validate()
         result.complete = True
     except Exception as error:
         result.failure = error.reason if isinstance(error, Failure) else type(error).__name__
@@ -963,8 +993,11 @@ def _send_unleased(handler, response, sink, cancel=None, close=False):
         abort = getattr(sink, 'abort_incomplete', None) if short_body else None
         (abort or sink.abort)()
     finally:
-        close=getattr(body_stream,'close',None)
-        if callable(close): close()
+        if body_stream is not None:
+            body_stream.close()
+        close_source = getattr(source, 'close', None)
+        if callable(close_source):
+            close_source()
     return result
 
 
