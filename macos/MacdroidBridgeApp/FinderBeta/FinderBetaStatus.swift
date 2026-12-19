@@ -29,19 +29,6 @@ struct FinderBetaStatus: Decodable {
     let uploadAllocatedName: String?
     let uploadDeviceBytes: UInt64?
     let uploadTrialError: String?
-    let deleteTrialOutcome: String?
-    struct PendingDelete: Decodable {
-        let ticket: String
-        let name: String
-        let path: String
-        let size: UInt64
-        let seconds: Double
-    }
-    let deleteTrialPending: PendingDelete?
-    var deleteRetryHelp: String? {
-        guard state == .ready, deleteTrialOutcome == "expired" else { return nil }
-        return "This request expired before removal. Dismiss any Finder error, check that the file is still present, wait three seconds and choose Delete again in Finder. Mountora will ask for a new confirmation."
-    }
     let refreshDirectory: [String]?
     struct Storage: Decodable, Equatable {
         let name: String
@@ -73,8 +60,6 @@ struct FinderBetaStatus: Decodable {
         uploadAllocatedName = nil
         uploadDeviceBytes = nil
         uploadTrialError = nil
-        deleteTrialOutcome = nil
-        deleteTrialPending = nil
         refreshDirectory = nil
         volumes = nil
     }

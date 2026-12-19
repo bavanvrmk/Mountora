@@ -4,6 +4,9 @@ import Foundation
 /// Mock responder for the real USBWriteSession. Content lives on simulated
 /// device media, with actual MTP command, data and response frames on the wire.
 final class OrdinaryMockTransport: MTPTransport {
+    enum OpenFault { case sendTimeout, responseTimeout, sessionInUse }
+    var openFault: OpenFault?
+    private(set) var readAttempts = 0
     let bulkOutMaxPacketSize = 512
     private let backend: MockUSBWriteSession
     private let capacity: UInt64
@@ -85,6 +88,11 @@ final class OrdinaryMockTransport: MTPTransport {
         switch (op, args.count) {
         case (0x1002, 1):
             guard args == [1], id == 0 else { throw WriteFailure.invalidResponse }
+            if openFault == .sendTimeout { throw MTPDeviceError.transportTimedOut }
+            if openFault == .sessionInUse {
+                replies.append(response(id, code: MTPResponseCode.sessionAlreadyOpen.rawValue, parameters: [2]))
+                return
+            }
         case (0x1003, 0):
             break
         case (0x1001, 0):
@@ -206,6 +214,8 @@ final class OrdinaryMockTransport: MTPTransport {
     }
 
     func read(maxSize: Int, timeout: TimeInterval) throws -> Data {
+        readAttempts += 1
+        if openFault == .responseTimeout { throw MTPDeviceError.transportTimedOut }
         if let phase = writePhase {
             let response = try backend.receive(maximum: maxSize, generation: backend.generation)
             if try MTPContainerHeader.parse(from: response).get().containerType == 3 {
@@ -255,10 +265,10 @@ final class OrdinaryMockTransport: MTPTransport {
         return result
     }
 
-    private func response(_ id: UInt32, parameters: [UInt32] = []) -> Data {
+    private func response(_ id: UInt32, code: UInt16 = 0x2001, parameters: [UInt32] = []) -> Data {
         var writer = MTPDataWriter()
         writer.writeUInt32(UInt32(12 + parameters.count * 4))
-        writer.writeUInt16(3); writer.writeUInt16(0x2001); writer.writeUInt32(id)
+        writer.writeUInt16(3); writer.writeUInt16(code); writer.writeUInt32(id)
         for value in parameters { writer.writeUInt32(value) }
         return writer.bytes
     }

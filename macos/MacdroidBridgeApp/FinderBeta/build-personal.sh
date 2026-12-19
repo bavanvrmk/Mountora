@@ -56,6 +56,10 @@ if [ "$mtp_trial" = 1 ]; then set -- "$@" -D MOUNTORA_MTP_UPLOAD_TRIAL; fi
 sh "$source/MTPProbe/WriteCandidate/build-personal.sh" "$resources/MacdroidBridgePersonalAgent" "$@"
 /usr/bin/codesign --force --sign - --timestamp=none "$resources/MacdroidBridgePersonalAgent"
 "$resources/MacdroidBridgePersonalAgent" --offline-check
+if [ "$mode" = mock ]; then
+    "$resources/MacdroidBridgePersonalAgent" --verify-open-session
+    "$resources/MacdroidBridgePersonalAgent" --verify-storage-readiness
+fi
 /usr/bin/swiftc -target arm64-apple-macosx26.0 -O -parse-as-library \
     "$source/MacdroidBridgeApp/FinderBeta/DAVRequestXML.swift" -o "$resources/MacdroidBridgeDAVRequestXML"
 /usr/bin/codesign --force --sign - --timestamp=none "$resources/MacdroidBridgeDAVRequestXML"
@@ -64,9 +68,9 @@ if [ "$mode" = mock ]; then set -- -D PERSONAL_AGENT_TEST; fi
 if [ "$mode" = metadata ]; then set -- -D PERSONAL_METADATA_VALIDATION; fi
 if [ "$mode" = downloads ]; then set -- -D PERSONAL_READ_ONLY; fi
 if [ "$delete_trial" = 1 ]; then
-    cp "$source/WebDAVPrototype/adb_delete_trial.py" "$source/WebDAVPrototype/adb_upload_trial.py" \
+    cp "$source/WebDAVPrototype/adb_upload_trial.py" \
         "$source/WebDAVPrototype/upload_journal.py" "$resources/"
-    set -- "$@" -D MOUNTORA_DELETE_TRIAL -D MOUNTORA_UPLOAD_TRIAL
+    set -- "$@" -D MOUNTORA_UPLOAD_TRIAL
 fi
 if [ "$mtp_trial" = 1 ]; then
     cp "$source/WebDAVPrototype/mtp_upload_trial.py" "$resources/"
@@ -119,7 +123,10 @@ fi
     "$source/MacdroidBridgeApp/FinderBeta/PersonalAttachment.swift" \
     "$source/MTPProbe/Sources/MTPProbeLib/USBTargetSelection.swift" "$source/MTPProbe/Sources/MTPProbeLib/FinderUSBLease.swift" -framework NetFS     -o "$app/Contents/MacOS/MacdroidBridgeBeta"
 set --
-if [ "$mode" = mock ]; then set -- --offline-mock; fi
+if [ "$mode" = mock ]; then
+    "$app/Contents/MacOS/MacdroidBridgeBeta" --offline-eject-check
+    set -- --offline-mock
+fi
 if [ "$mode" = metadata ]; then set -- --metadata; fi
 if [ "$mode" = downloads ]; then set -- --downloads; fi
 if [ "$delete_trial" = 1 ]; then set -- "$@" --delete-trial; fi
