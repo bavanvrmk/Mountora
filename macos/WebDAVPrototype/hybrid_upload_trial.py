@@ -2,13 +2,14 @@
 from functools import partial
 from hashlib import sha256
 
-from adb_delete_trial import OWNER_USER
 from adb_upload_trial import UploadTrialHandler, UploadTrialServer, identity
 from finder_ordinary_streaming import OrdinaryFinderFiles
 from finder_personal_service import directory_cancel
 from mtp_catalog_upload import MTPCatalogUploadHandler, object_id
 from webdav import Failure
 
+
+OWNER_USER = '[ "$(am get-current-user)" = 0 ] || exit 42; '
 
 # Only literal codes leave the worker. Do not send request paths, header
 # values, Android shell output or HTTP error text to the diagnostic logger.

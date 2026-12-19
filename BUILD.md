@@ -17,6 +17,8 @@ The mock installer uses local fixtures. Historical signed-update and installer c
 
 ## Beta 7 · standalone file management preview
 
+Development builds withdraw Finder deletion, move and rename on Android. The historical `MOUNTORA_BUILD_DELETE_TRIAL` build flag still selects the preview packaging profile and upload support. It cannot activate deletion. Use the frozen tag when comparing historical Beta 7 behavior. See [source identity](docs/SOURCE-IDENTITY.md).
+
 Select the `downloads` build mode and enable both preview flags shown below. It produces **Mountora File Management Preview.app**. Each mount starts read-only. See the [Beta 7 release](https://github.com/pramitm1910-droid/Mountora/releases/tag/v0.1.0-beta.7) for the scope of the experimental write features.
 
 Use the reviewed arm64 CPython 3.14.11 framework directory ending in `Versions/3.14`. The original build reused the reviewed staged Build 31 runtime. The build script also supports staging the framework directly. Compile the Android helper with Zig 0.15.2 and verify its pinned digest.
