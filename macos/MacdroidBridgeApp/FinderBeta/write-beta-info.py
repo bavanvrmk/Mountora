@@ -31,7 +31,7 @@ if personal:
 name = 'Mountora Downloads' if downloads else 'Mountora'
 if delete_trial:
     if not personal or not downloads:
-        raise SystemExit('Deletion trial requires the standalone downloads build')
+        raise SystemExit('The upload preview requires the standalone downloads build')
     identifier = 'org.macdroidbridge.finder-publication-preview'
     name = 'Mountora Finder Publication Preview'
 if mtp_trial:

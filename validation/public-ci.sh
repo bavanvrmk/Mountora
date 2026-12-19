@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+python3 -B validation/test-conditional-mutations.py
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 (
@@ -11,8 +12,9 @@ trap 'rm -rf "$scratch"' EXIT
     OrdinaryFinderBoundary.swift MockUSBWriteSession.swift MockUSBWorker.swift -o "$scratch/mock-usb-worker"
 )
 export MACDROIDBRIDGE_MOCK_USB_WORKER="$scratch/mock-usb-worker"
+"$MACDROIDBRIDGE_MOCK_USB_WORKER" verify-source-guard
 export PYTHONPATH="$PWD/macos/WebDAVPrototype:$PWD/macos/WebDAVPrototype/tests"
-python3 -B -m unittest test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache
+python3 -B -m unittest test_source_identity test_beta_session_recovery test_finder_ordinary_streaming test_personal_directory_cache
 python3 -B - <<'PY'
 import ast
 from pathlib import Path
@@ -23,7 +25,7 @@ PY
 finder=macos/MacdroidBridgeApp/FinderBeta
 installer=macos/InstallerPreview/Isolated
 /usr/bin/swiftc -typecheck -D PERSONAL_USE -D MOUNTORA_UPDATER -D MOUNTORA_INSTALL_INTERLOCK \
-  -D PERSONAL_READ_ONLY -D MOUNTORA_DELETE_TRIAL -D MOUNTORA_UPLOAD_TRIAL -D MOUNTORA_FILE_MANAGEMENT_PREVIEW \
+  -D PERSONAL_READ_ONLY -D MOUNTORA_UPLOAD_TRIAL -D MOUNTORA_FILE_MANAGEMENT_PREVIEW \
   "$finder/FinderBeta.swift" "$finder/FinderBetaStatus.swift" "$finder/FinderStopObserver.swift" \
   "$finder/PersonalAttachment.swift" "$finder/MountoraUpdater.swift" \
   "$installer/Installation.swift" "$installer/MountoraLauncher.swift" "$installer/UpdateActivation.swift" \

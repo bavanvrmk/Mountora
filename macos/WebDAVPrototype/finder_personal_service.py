@@ -133,6 +133,7 @@ class PersonalUSBDevice(GuardedUSBDevice):
                 rate = reply.get('usbBitsPerSecond')
                 self.usb_rate = rate if type(rate) is int and 0 < rate < 1 << 63 else None
                 self.writable = reply['writable'] is True
+                self.fixture_mutations = reply.get('fixtureMutations') is True
                 self._stream_listings = reply.get('directoryStream') is True
                 limit = reply.get('verifiedLargeUploadLimit', MAX_UPLOAD)
                 if type(limit) is not int or not MAX_UPLOAD <= limit <= MAX_PAYLOAD:
@@ -560,6 +561,8 @@ class PersonalUSBDevice(GuardedUSBDevice):
         return dict(parent=parent, storage=node.identity.storage, name=node.name, format=node.format, size=node.size)
 
     def _rpc(self, method, **fields):
+        if method in ('delete', 'move') and not self.fixture_mutations:
+            raise Failure(403, 'Android storage cannot bind the source and parent at commit')
         with self._cache_lock:
             if method in ('read', 'delete', 'move'):
                 fields['identity'] = self._object_identity(fields['handle'])
@@ -744,12 +747,6 @@ class PersonalUSBDevice(GuardedUSBDevice):
             if parts not in self._refresh:
                 self._refresh.append(parts)
 
-    def invalidate_external_delete(self, nodes):
-        # ADB modified storage outside the read-only MTP worker. Expire the
-        # containing page rather than patching a potentially concurrent list.
-        parent = nodes[-2].identity.handle if len(nodes) > 1 else self._root_handle
-        self.invalidate_external_directory(parent)
-
     def invalidate_external_directory(self, handle):
         with self._cache_lock:
             self._invalidate_tree(handle)
@@ -894,7 +891,6 @@ class PersonalUSBHandler(FinderOrdinaryUSBHandler):
         self._presentation_writers = 0
         self._reader_lock = Lock()
         self._readers = 0
-        self.delete_trial = None
 
     @contextmanager
     def object_lease(self, node, cancel):
@@ -1003,13 +999,6 @@ class PersonalUSBHandler(FinderOrdinaryUSBHandler):
         return replace(response, headers=response.headers.copy(), validate=validate)
 
     def dispatch_request(self, stream, request, cancel):
-        if request.method == 'DELETE' and self.delete_trial is not None:
-            if not self._native_mutation.acquire(blocking=False):
-                raise Failure(409, 'another Finder transfer or deletion is active')
-            try:
-                return self.delete_trial.delete_request(request, cancel)
-            finally:
-                self._native_mutation.release()
         if request.method in MUTATING and (self.metadata_only or not self.metadata.writable):
             # The dispatcher has checked auth. Avoid reading or framing the
             # body before rejecting a write to read-only storage.
@@ -1028,9 +1017,19 @@ class PersonalUSBHandler(FinderOrdinaryUSBHandler):
             if request.method == 'OPTIONS' and response.status == 200:
                 methods = metadata_methods if self.metadata_only else ALLOW
                 response.headers.update({'Allow': methods, 'DAV': '1'})
-                if self.delete_trial is not None:
-                    response.headers.update({'Allow': ALLOW + ', DELETE', 'DAV': '1, 2'})
             return response
+        if not self.metadata.device.fixture_mutations:
+            if request.method == 'OPTIONS':
+                response = super()._handle(request)
+                if response.status == 200:
+                    response.headers['Allow'] = ALLOW + ', MKCOL, PUT, LOCK, UNLOCK'
+                return response
+            if request.method in ('MOVE', 'DELETE'):
+                parts = self._parts(request.resource_path or request.target)
+                # Finder can discard local metadata. The RPC gate also
+                # protects native objects with sidecar-like names.
+                if request.method != 'DELETE' or not parts or not FinderLocalFiles.sidecar(parts[-1]):
+                    raise Failure(403, 'Android move, rename and deletion are unavailable')
         if request.method in ('GET', 'HEAD', 'PROPFIND'):
             parts = self._parts(request.resource_path or request.target)
             if request.method == 'PROPFIND' and request.headers.get('depth') == '0':
@@ -1094,14 +1093,6 @@ class PersonalUSBHandler(FinderOrdinaryUSBHandler):
         return response
 
     def session_report(self):
-        if self.delete_trial is not None:
-            # Confirmation polling must never block behind a directory
-            # refresh. Finder refreshes its view on successful DELETE.
-            device = self.metadata.device
-            backend = getattr(getattr(device, 'hybrid', None), 'backend', 'mtp')
-            status = dict(device.snapshot_status(), volumes=device.volumes(), readBackend=backend)
-            status.update(self.delete_trial.status_fields())
-            return status
         status = self.metadata.device.session_report()
         # A zero-length Finder open does not imply the phone has a file.
         # Never stage a name, a lock token or a path in menu diagnostics.
@@ -1325,7 +1316,13 @@ def finder_location_host(device_name):
     return host
 
 
-def serve_adb(adb, key, lease, *, delete_trial=False, upload_trial=False):
+def reject_legacy_deletion(environment):
+    # A stale launcher must not obtain a writable mount for a deletion trial.
+    if 'MOUNTORA_ADB_DELETE_TRIAL' in environment or 'MOUNTORA_MTP_DELETE_ADB' in environment:
+        raise Failure(403, 'Android storage cannot condition deletion on source and parent identity')
+
+
+def serve_adb(adb, key, lease, *, upload_trial=False):
     import stat
 
     root = subprocess.check_output(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'],
@@ -1356,9 +1353,6 @@ def serve_adb(adb, key, lease, *, delete_trial=False, upload_trial=False):
     auth = 'Basic ' + base64.b64encode(b'finder:' + credential[:-1]).decode('ascii')
     host = finder_location_host('Android ADB')
     server_type = ADBFinderServer
-    if delete_trial:
-        from adb_delete_trial import DeleteTrialServer
-        server_type = DeleteTrialServer
     if upload_trial:
         from adb_upload_trial import UploadTrialServer
         server_type = UploadTrialServer
@@ -1371,11 +1365,11 @@ def serve_adb(adb, key, lease, *, delete_trial=False, upload_trial=False):
         thread.start()
         try:
             print(json.dumps(dict(port=server.server_address[1], host=host)), flush=True)
-            while command := sys.stdin.buffer.readline(96 if delete_trial else 32):
+            while command := sys.stdin.buffer.readline(32):
                 if command == b'STATUS\n':
                     status = dict(device.session_state.snapshot(), deviceName='Android ADB',
                                   writable=False, readBackend='adb')
-                    if delete_trial or upload_trial:
+                    if upload_trial:
                         status.update(server.dav_handler.status_fields())
                     print(json.dumps(status), flush=True)
                 elif upload_trial and command == b'INSPECT\n':
@@ -1384,8 +1378,6 @@ def serve_adb(adb, key, lease, *, delete_trial=False, upload_trial=False):
                     device.session_state.stop(StopReason.SLEEP)
                 elif command == b'STOP\n':
                     break
-                elif delete_trial and command.endswith(b'\n'):
-                    print(json.dumps(server.dav_handler.control(command), ensure_ascii=False), flush=True)
                 else:
                     raise ValueError('invalid private control command')
         finally:
@@ -1412,13 +1404,6 @@ def matched_usb_adb(device, adb, composite):
         raise SystemExit(15) from None
 
 
-def enable_mtp_delete(handler, adb, composite):
-    from adb_delete_trial import MTPBackedDeleteTrialHandler
-
-    target = matched_usb_adb(handler.metadata.device, adb, composite)
-    handler.delete_trial = MTPBackedDeleteTrialHandler(target, handler)
-
-
 def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
     credential = sys.stdin.buffer.readline(50)
     if not re.fullmatch(rb'[0-9a-f]{48}\n', credential):
@@ -1429,7 +1414,6 @@ def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
         if mtp_upload and not device.writable or (os.environ.get('MOUNTORA_DOWNLOADS_ONLY') == '1'
                                                  and device.writable != mtp_upload):
             raise Failure(503, 'USB worker capabilities do not match this session')
-        delete_adb = os.environ.pop('MOUNTORA_MTP_DELETE_ADB', None)
         hybrid_adb = os.environ.pop('MOUNTORA_HYBRID_ADB', None)
         hybrid_upload = os.environ.pop('MOUNTORA_HYBRID_UPLOAD_TRIAL', None)
         composite = os.environ.pop('MOUNTORA_COMPOSITE_ID', None)
@@ -1437,13 +1421,13 @@ def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
                        and os.environ.get('MOUNTORA_DOWNLOADS_ONLY') == '1')
         server_type = PersonalUSBServer
         if mtp_upload:
-            if delete_adb is not None or hybrid_adb is not None or composite is not None:
+            if hybrid_adb is not None or composite is not None:
                 raise Failure(503, 'the native MTP upload trial is Standard-only')
             from mtp_upload_trial import MTPUploadTrialServer
             server_type = MTPUploadTrialServer
         server_options = {}
         if hybrid_upload is not None:
-            if hybrid_upload != '1' or not hybrid_adb or not adb_capable or mtp_upload or delete_adb is not None or lease is None:
+            if hybrid_upload != '1' or not hybrid_adb or not adb_capable or mtp_upload or lease is None:
                 raise Failure(503, 'Hybrid upload requires a matched authorized ADB and MTP session')
             from hybrid_upload_trial import HybridUploadTrialServer
             server_type = HybridUploadTrialServer
@@ -1477,11 +1461,6 @@ def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
                 server.record_upload_rejection = record_upload_rejection
             http = None
             server.dav_handler.metadata_only = os.environ.get('MACDROIDBRIDGE_METADATA_EVIDENCE') == '1'
-            if delete_adb is not None:
-                if (not delete_adb or not adb_capable or lease is None or server.dav_handler.metadata_only
-                        or (hybrid_adb is not None and hybrid_adb != delete_adb)):
-                    raise Failure(503, 'ADB-assisted deletion requires a matched downloads-only session')
-                enable_mtp_delete(server.dav_handler, delete_adb, composite)
             if server.dav_handler.metadata_only:
                 http = MetadataHTTPCounts()
                 server.record_http = http.record
@@ -1494,7 +1473,7 @@ def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
             try:
                 print(json.dumps(dict(port=server.server_address[1], host=host)), flush=True)
                 diagnose('webdav', 'loopback_ready')
-                while command := sys.stdin.buffer.readline(96 if delete_adb else 32):
+                while command := sys.stdin.buffer.readline(32):
                     if command == b'STATUS\n':
                         print(json.dumps(server.dav_handler.session_report(), ensure_ascii=False, separators=(',', ':')), flush=True)
                     elif command == b'SUSPEND\n':
@@ -1503,15 +1482,10 @@ def serve(worker, expected_interface=None, lease=None, *, mtp_upload=False):
                         break
                     elif (mtp_upload or hybrid_upload) and server.dav_handler.finder_stop(command):
                         continue
-                    elif delete_adb and command.endswith(b'\n'):
-                        decision = server.dav_handler.delete_trial.control(command)
-                        print(json.dumps(decision, ensure_ascii=False), flush=True)
                     else:
                         raise ValueError('invalid private control command')
             finally:
                 stop_storage.set()
-                if delete_adb:
-                    device.stop_admission(StopReason.CLOSED)
                 server.shutdown()
                 thread.join(timeout=5)
                 storage_poll.join(timeout=6)
@@ -1538,6 +1512,7 @@ if __name__ == '__main__':
             with open(os.devnull, 'wb') as stderr:
                 os.dup2(stderr.fileno(), 2)
         try:
+            reject_legacy_deletion(os.environ)
             adb = os.environ.pop('MOUNTORA_ADVANCED_ADB', None)
             mtp_upload = os.environ.get('MOUNTORA_MTP_UPLOAD_TRIAL')
             if mtp_upload is not None and not worker.with_name('mtp_upload_trial.py').is_file():
@@ -1545,12 +1520,9 @@ if __name__ == '__main__':
             if mtp_upload is not None and (mtp_upload != '1' or adb is not None or lease is None
                                           or len(sys.argv) != 2 or os.environ.get('MOUNTORA_DOWNLOADS_ONLY') != '1'):
                 raise Failure(503, 'invalid Standard MTP upload trial launch')
-            delete_trial = os.environ.pop('MOUNTORA_ADB_DELETE_TRIAL', None)
             upload_trial = os.environ.pop('MOUNTORA_ADB_UPLOAD_TRIAL', None)
-            if upload_trial is not None and (not adb or upload_trial != '1' or delete_trial is not None):
+            if upload_trial is not None and (not adb or upload_trial != '1'):
                 raise Failure(503, 'invalid upload trial launch')
-            if delete_trial is not None and (not adb or delete_trial != '1'):
-                raise Failure(503, 'invalid deletion trial launch')
             if adb is not None:
                 if os.environ.get('MOUNTORA_HYBRID_UPLOAD_TRIAL') is not None:
                     raise Failure(503, 'invalid Hybrid upload launch')
@@ -1558,8 +1530,7 @@ if __name__ == '__main__':
                 if (lease is None or len(sys.argv) != 1 or os.environ.get('MOUNTORA_DOWNLOADS_ONLY') != '1'
                         or not re.fullmatch(r'[0-9a-f]{64}', key)):
                     raise Failure(503, 'invalid ADB launch')
-                serve_adb(adb, key, lease, delete_trial=delete_trial is not None,
-                          upload_trial=upload_trial is not None)
+                serve_adb(adb, key, lease, upload_trial=upload_trial is not None)
             else:
                 serve(worker, int(sys.argv[1]) if len(sys.argv) == 2 else None, lease,
                       mtp_upload=mtp_upload is not None)

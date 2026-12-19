@@ -58,6 +58,9 @@ struct VerifiedLargeUploadProfile {
 // while personal mode selects one internal storage on that same session.
 final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, UploadMetadataVerifier, SafeDeletionVerifier, OrdinaryReadWindowProvider, PersonalListingProvider, PersonalLargeUploadProvider {
     private let transport: MTPTransport
+    #if PERSONAL_AGENT_TEST
+    var fixtureMutations: Bool { transport is OrdinaryMockTransport }
+    #endif
     private(set) var scope: CandidateWriteScope
     private let admit: (UInt16, UInt32, [UInt32]) throws -> Void
     private let decoder = MTPReceiveDecoder()
@@ -1026,7 +1029,7 @@ final class USBWriteSession: CandidateWorkerSession, SentinelUploadPermission, U
         let handle: UInt32
         var allocated = false
         do {
-            handle = try native.upload(name, to: location, size: size, retainUncertainObject: disposableMTPUpload,
+            handle = try native.upload(name, to: location, size: size, retainUncertainObject: disposableMTPUpload || !fixtureMutations,
                                        onAllocated: { handle in
                                            allocated = true
                                            if disposableMTPUpload { try onAllocated(handle) }
