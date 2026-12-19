@@ -68,9 +68,9 @@ if [ "$mode" = mock ]; then set -- -D PERSONAL_AGENT_TEST; fi
 if [ "$mode" = metadata ]; then set -- -D PERSONAL_METADATA_VALIDATION; fi
 if [ "$mode" = downloads ]; then set -- -D PERSONAL_READ_ONLY; fi
 if [ "$delete_trial" = 1 ]; then
-    cp "$source/WebDAVPrototype/adb_delete_trial.py" "$source/WebDAVPrototype/adb_upload_trial.py" \
+    cp "$source/WebDAVPrototype/adb_upload_trial.py" \
         "$source/WebDAVPrototype/upload_journal.py" "$resources/"
-    set -- "$@" -D MOUNTORA_DELETE_TRIAL -D MOUNTORA_UPLOAD_TRIAL
+    set -- "$@" -D MOUNTORA_UPLOAD_TRIAL
 fi
 if [ "$mtp_trial" = 1 ]; then
     cp "$source/WebDAVPrototype/mtp_upload_trial.py" "$resources/"
