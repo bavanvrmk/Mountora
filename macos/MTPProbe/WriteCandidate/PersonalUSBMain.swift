@@ -26,6 +26,9 @@ enum PersonalUSBMain {
         signal(SIGPIPE, SIG_IGN)
         do { try run(Array(CommandLine.arguments.dropFirst())) }
         catch USBMutationFence.Failure.reconnect { log.error("stage=storage outcome=reconnect_required"); exit(47) }
+        catch PersonalOpenFailure.sendTimeout { log.error("stage=open_session outcome=send_timeout"); exit(49) }
+        catch PersonalOpenFailure.responseTimeout { log.error("stage=open_session outcome=response_timeout"); exit(50) }
+        catch PersonalOpenFailure.sessionInUse { log.error("stage=open_session outcome=session_in_use"); exit(51) }
         catch PersonalStorageFailure.notReady { log.error("stage=storage outcome=not_ready"); exit(41) }
         catch PersonalStorageFailure.descriptorsUnavailable { log.error("stage=storage outcome=descriptors_unavailable"); exit(48) }
         catch PersonalStorageFailure.ambiguous { log.error("stage=storage outcome=ambiguous"); exit(42) }
@@ -57,6 +60,28 @@ enum PersonalUSBMain {
             return
         }
         #if PERSONAL_AGENT_TEST
+        if args == ["--verify-open-session"] {
+            let faults: [(OrdinaryMockTransport.OpenFault, PersonalOpenFailure, Int)] = [
+                (.sendTimeout, .sendTimeout, 0), (.responseTimeout, .responseTimeout, 1),
+                (.sessionInUse, .sessionInUse, 1)
+            ]
+            for (fault, expected, reads) in faults {
+                let fixture = OrdinaryMockTransport(storageRoot: true)
+                fixture.openFault = fault
+                var admitted: [UInt16] = []
+                do {
+                    _ = try USBWriteSession(personalTransport: fixture, deviceRegistryID: 77,
+                        sessionToken: "offline") { operation, _, _ in admitted.append(operation) }
+                    throw WriteFailure.conflict
+                } catch let failure as PersonalOpenFailure {
+                    guard failure == expected, admitted == [0x1002],
+                          fixture.requests == [0x1002: 1], fixture.readAttempts == reads
+                    else { throw WriteFailure.conflict }
+                }
+            }
+            print("PASS OpenSession failure phases, no retries or unowned CloseSession")
+            return
+        }
         if args == ["--verify-storage-readiness"] {
             let delays: [TimeInterval] = [0.8, 1.2, 2.0]
             for emptyReplies in 0...4 {
