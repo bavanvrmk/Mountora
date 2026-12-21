@@ -52,8 +52,17 @@ def alias_key(name):
     return unicodedata.normalize('NFC', name.casefold())
 
 
+def aliases(db, parent, name):
+    # Include spelling and version even when the exact name is absent.
+    key = alias_key(name)
+    rows = db.execute('SELECT name, version, data FROM files WHERE parent=? ORDER BY name', (parent,))
+    return [[other, version, fingerprint(data)] for other, version, data in rows
+            if other != name and alias_key(other) == key]
+
+
 def unchanged(db, ticket, checks, prior):
-    return (all(evidence(db, p, n) == expected for p, n, expected in json.loads(checks))
+    return (all(evidence(db, p, n) == expected and aliases(db, p, n) == variants
+                for p, n, expected, variants in json.loads(checks))
             and retained(db, ticket) == json.loads(prior))
 
 
@@ -61,14 +70,15 @@ def apply(db, ticket, intent, edit):
     current = evidence(db, intent.parent, intent.name)
     if not current or current[:2] != [intent.parent_version, intent.version]:
         return 'conflict'
+    if aliases(db, intent.parent, intent.name):
+        return 'conflict'
     source = intent.parent, intent.name, intent.version
     if intent.destination:
         target, parent_version, name = intent.destination
         if (current[2] != intent.original or
                 evidence(db, target, name) != [parent_version, None, None]):
             return 'conflict'
-        names = db.execute('SELECT name FROM files WHERE parent=?', (target,))
-        if any(alias_key(existing) == alias_key(name) for existing, in names):
+        if aliases(db, target, name):
             return 'conflict'
         db.execute('UPDATE files SET parent=?, name=? WHERE parent=? AND name=? AND version=?',
                    (target, name, *source))
@@ -120,7 +130,7 @@ def commit(store, ticket, intent, edit=None):
         paths = [(intent.parent, intent.name)]
         if intent.destination:
             paths.append((intent.destination[0], intent.destination[2]))
-        checks = [[p, n, evidence(db, p, n)] for p, n in paths]
+        checks = [[p, n, evidence(db, p, n), aliases(db, p, n)] for p, n in paths]
         if result == 'committed' and edit is not None and checks[0][2][2] != intent.edit_sha:
             raise ValueError('publication verification failed')
         db.execute('INSERT INTO receipts VALUES (?,?,?,?,?)',
@@ -218,6 +228,39 @@ class ConditionalMutationTests(unittest.TestCase):
         self.db.execute("INSERT INTO files VALUES ('A','RENAMED',5,X'03'), ('B',?,6,X'04')", ('e\u0301',))
         self.conflict(self.rename)
         self.conflict(replace(self.move, destination=('B', 2, '\u00e9')))
+
+    def test_ambiguous_source_refuses_mutations(self):
+        self.db.execute("INSERT INTO files VALUES ('A','ITEM',5,X'03')")
+        for intent in (self.delete, self.rename, self.move):
+            self.conflict(intent)
+
+    def test_case_alias_after_delete_blocks_recovery_and_purge(self):
+        ticket = prepare(self.journal, self.delete)
+        self.assertEqual(commit(self.store, ticket, self.delete), 'committed')
+        self.db.execute("INSERT INTO files VALUES ('A','ITEM',5,X'03')")
+        before = self.files()
+        self.assertEqual(recover(self.journal, self.store), 'changed')
+        self.assertFalse(purge(self.store, ticket, 3, self.delete.original))
+        self.assertEqual(retained(self.db, ticket), [3, self.delete.original])
+        self.assertEqual(self.files(), before)
+        with self.assertRaises(sqlite3.IntegrityError):
+            prepare(self.journal, self.move)
+
+    def test_normalized_alias_after_delete_blocks_recovery_and_purge(self):
+        intent = replace(self.delete, name='\u00e9')
+        self.db.execute('UPDATE files SET name=? WHERE version=3', (intent.name,))
+        ticket = prepare(self.journal, intent)
+        self.assertEqual(commit(self.store, ticket, intent), 'committed')
+        self.db.execute("INSERT INTO files VALUES ('A',?,5,X'03')", ('e\u0301',))
+        self.assertEqual(recover(self.journal, self.store), 'changed')
+        self.assertFalse(purge(self.store, ticket, 3, intent.original))
+        self.assertEqual(retained(self.db, ticket), [3, intent.original])
+
+    def test_alias_at_move_destination_blocks_recovery(self):
+        ticket = prepare(self.journal, self.move)
+        self.assertEqual(commit(self.store, ticket, self.move), 'committed')
+        self.db.execute("INSERT INTO files VALUES ('B','ITEM',5,X'03')")
+        self.assertEqual(recover(self.journal, self.store), 'changed')
 
     def test_failed_receipt_rolls_back_displacement(self):
         ticket = prepare(self.journal, self.save, b'edit', b'\x01')
