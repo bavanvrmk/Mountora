@@ -62,9 +62,11 @@ class UploadJournal:
                 os.fsync(stage.fileno())
                 stage.seek(0)
                 self._verified(record, stage)
+                record['stage_inode'] = os.fstat(stage.fileno()).st_ino
                 source.seek(0)
             except Exception:
-                path.unlink()
+                if os.path.samestat(path.lstat(), os.fstat(stage.fileno())):
+                    path.unlink()
                 raise
         # The following receipt save also syncs the containing directory.
 
@@ -86,6 +88,13 @@ class UploadJournal:
             raise OSError('Retained upload digest differs')
         return data
 
+    def _read_retained(self, record):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self._payload(record), flags), 'rb') as stage:
+            if os.fstat(stage.fileno()).st_ino != record.get('stage_inode'):
+                raise OSError('Retained upload identity changed')
+            return self._verified(record, stage)
+
     def export(self, destination):
         """Export an independent verified copy. Never acknowledge or retry a write."""
         destination = Path(destination)
@@ -93,9 +102,7 @@ class UploadJournal:
             record = self.load()
             if record.get('phase') not in NEEDS_INSPECTION or not record.get('retained'):
                 raise OSError('No pending recovery copy')
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(self._payload(record), flags), 'rb') as stage:
-                data = self._verified(record, stage)
+            data = self._read_retained(record)
             with NamedTemporaryFile(dir=destination.parent) as copy:
                 copy.write(data)
                 copy.flush()
@@ -107,6 +114,10 @@ class UploadJournal:
 
     def save(self, record, phase, **fields):
         updated = dict(record, **fields, phase=phase)
+        cleanup = updated.get('retained') and phase in ('complete', 'refused', 'aborted')
+        if cleanup:
+            # A changed recovery copy needs inspection even if Android verified.
+            self._read_retained(updated)
         data = json.dumps(updated, separators=(',', ':')).encode()
         if len(data) > LIMIT:
             raise OSError('Upload journal exceeds its size bound')
@@ -127,10 +138,12 @@ class UploadJournal:
         finally:
             temporary.unlink(missing_ok=True)
         record.update(updated)
-        if updated.get('retained') and phase in ('complete', 'refused', 'aborted'):
+        if cleanup:
             # Cleanup failure cannot change an already durable terminal outcome.
             try:
-                self._payload(record).unlink(missing_ok=True)
+                path = self._payload(record)
+                if path.lstat().st_ino == record['stage_inode']:
+                    path.unlink()
             except OSError:
                 pass
 

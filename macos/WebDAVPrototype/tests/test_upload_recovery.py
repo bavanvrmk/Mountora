@@ -76,6 +76,25 @@ class RecoveryTests(unittest.TestCase):
             self.journal.export(self.output)
         self.assertFalse(self.output.exists())
 
+    def test_changed_stage_blocks_cleanup_after_phone_verification(self):
+        stage = self.interrupt()
+        stage.write_bytes(b'x' * len(self.body))
+        restarted = self.start()
+        self.assertEqual(restarted.inspect_upload()['state'], 'inspect')
+        self.assertEqual(self.journal.load()['phase'], 'interrupted')
+        self.assertEqual(stage.read_bytes(), b'x' * len(self.body))
+        restarted._send.assert_not_called()
+
+    def test_identical_replacement_is_preserved(self):
+        stage = self.interrupt()
+        stage.rename(self.root / 'prior')
+        stage.write_bytes(self.body)
+        stage.chmod(0o600)
+        with self.assertRaisesRegex(OSError, 'identity changed'):
+            self.journal.export(self.output)
+        self.assertEqual(self.start().inspect_upload()['state'], 'inspect')
+        self.assertEqual(stage.read_bytes(), self.body)
+
     def test_stage_collision_prevents_dispatch(self):
         with patch('adb_upload_trial.uuid4') as mint:
             mint.return_value.hex = 'a' * 32
