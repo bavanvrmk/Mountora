@@ -2,6 +2,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -63,7 +64,7 @@ class RecoveryTests(unittest.TestCase):
         restarted._send.assert_not_called()
         self.assertEqual(restarted.inspect_upload()['state'], 'verified')
         restarted._send.assert_not_called()
-        self.assertFalse(stage.exists())
+        self.assertEqual(stage.read_bytes(), self.body)
 
     def test_corruption_or_symlink_cannot_be_exported(self):
         stage = self.interrupt()
@@ -114,4 +115,49 @@ class RecoveryTests(unittest.TestCase):
         self.put(self.handler)
         self.handler._verify.assert_called_once()
         self.assertEqual(self.journal.load()['phase'], 'complete')
-        self.assertFalse(self.journal._payload(self.journal.load()).exists())
+        self.assertEqual(self.journal._payload(self.journal.load()).read_bytes(), self.body)
+
+    def test_open_writer_during_terminal_receipt_preserves_changed_stage(self):
+        stage = self.interrupt()
+        replace = os.replace
+        changed = b'x' * len(self.body)
+        with stage.open('r+b', buffering=0) as writer:
+            def replace_then_write(source, target):
+                replace(source, target)
+                if self.journal.load()['phase'] == 'complete':
+                    writer.write(changed)
+                    os.fsync(writer.fileno())
+            with patch('upload_journal.os.replace', side_effect=replace_then_write):
+                self.assertEqual(self.start().inspect_upload()['state'], 'inspect')
+        self.assertEqual(stage.read_bytes(), changed)
+        self.assertEqual(self.journal.load()['phase'], 'interrupted')
+        restarted = self.start()
+        with self.assertRaises(Failure) as error:
+            self.put(restarted)
+        self.assertEqual(error.exception.status, 409)
+        restarted._send.assert_not_called()
+
+    def test_replacement_during_receipt_preserves_both_versions(self):
+        stage = self.interrupt()
+        prior = self.root / 'prior'
+        replace = os.replace
+        def swap(source, target):
+            replace(source, target)
+            if not prior.exists():
+                stage.rename(prior)
+                stage.write_bytes(self.body)
+                stage.chmod(0o600)
+        with patch('upload_journal.os.replace', side_effect=swap):
+            self.assertEqual(self.start().inspect_upload()['state'], 'inspect')
+        self.assertEqual(prior.read_bytes(), self.body)
+        self.assertEqual(stage.read_bytes(), self.body)
+        self.assertEqual(self.journal.load()['phase'], 'interrupted')
+
+    def test_full_archive_never_evicts_or_dispatches(self):
+        prior = self.journal._payload({'id': 'b' * 32})
+        prior.write_bytes(b'prior')
+        with patch('upload_journal.MAX_STAGES', 1):
+            with self.assertRaisesRegex(OSError, 'archive full'):
+                self.put(self.handler)
+        self.assertEqual(prior.read_bytes(), b'prior')
+        self.handler._send.assert_not_called()

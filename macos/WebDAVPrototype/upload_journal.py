@@ -12,6 +12,9 @@ import stat
 
 LIMIT = 4096
 PAYLOAD_LIMIT = 8 * 1024 * 1024
+# A full archive blocks new trials before dispatch. Never evict older versions.
+MAX_STAGES = 32
+TERMINAL = {'complete', 'refused', 'aborted'}
 NEEDS_INSPECTION = {'creating', 'streaming', 'verifying', 'interrupted'}
 
 
@@ -54,20 +57,24 @@ class UploadJournal:
     def retain(self, record, source):
         """Called under the session lock before the first possible dispatch."""
         path = self._payload(record)
+        with os.scandir(self.directory) as entries:
+            count = 0
+            for entry in entries:
+                if re.fullmatch(r'upload-[a-f0-9]{32}\.bin', entry.name):
+                    count += 1
+                    if count >= MAX_STAGES:
+                        raise OSError('Recovery archive full. Review retained uploads on the Mac.')
         flags = os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_RDWR
         with os.fdopen(os.open(path, flags, 0o600), 'w+b') as stage:
-            try:
-                shutil.copyfileobj(source, stage)
-                stage.flush()
-                os.fsync(stage.fileno())
-                stage.seek(0)
-                self._verified(record, stage)
-                record['stage_inode'] = os.fstat(stage.fileno()).st_ino
-                source.seek(0)
-            except Exception:
-                if os.path.samestat(path.lstat(), os.fstat(stage.fileno())):
-                    path.unlink()
-                raise
+            # Even a failed stage may have acquired another writer. Leave it
+            # for manual review instead of checking and then unlinking a name.
+            shutil.copyfileobj(source, stage)
+            stage.flush()
+            os.fsync(stage.fileno())
+            stage.seek(0)
+            self._verified(record, stage)
+            record['stage_inode'] = os.fstat(stage.fileno()).st_ino
+            source.seek(0)
         # The following receipt save also syncs the containing directory.
 
     def _payload(self, record):
@@ -114,8 +121,8 @@ class UploadJournal:
 
     def save(self, record, phase, **fields):
         updated = dict(record, **fields, phase=phase)
-        cleanup = updated.get('retained') and phase in ('complete', 'refused', 'aborted')
-        if cleanup:
+        terminal = updated.get('retained') and phase in TERMINAL
+        if terminal:
             # A changed recovery copy needs inspection even if Android verified.
             self._read_retained(updated)
         data = json.dumps(updated, separators=(',', ':')).encode()
@@ -137,15 +144,16 @@ class UploadJournal:
                 os.close(fd)
         finally:
             temporary.unlink(missing_ok=True)
-        record.update(updated)
-        if cleanup:
-            # Cleanup failure cannot change an already durable terminal outcome.
+        if terminal:
+            # A same-inode writer may change bytes during the receipt commit.
+            # Detect that window and keep the payload even after a clean check.
+            # A later write cannot be excluded by any pathname or digest check.
             try:
-                path = self._payload(record)
-                if path.lstat().st_ino == record['stage_inode']:
-                    path.unlink()
+                self._read_retained(updated)
             except OSError:
-                pass
+                self.save(record, 'interrupted', last_phase=phase, stage_conflict=True)
+                raise
+        record.update(updated)
 
 
 if __name__ == '__main__':
